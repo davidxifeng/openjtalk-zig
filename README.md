@@ -1,6 +1,6 @@
 # openjtalk-zig
 
-English | [简体中文](README.zh.md) | [日本語](README.ja.md)
+English | [简体中文](README.zh.md) | [日本語](README.ja.md) | [Docs (GitHub Pages)](https://davidxifeng.github.io/openjtalk-zig/)
 
 Pure-Zig (Zig 0.17.1) implementation of [`pyopenjtalk-plus`](https://github.com/tsukumijima/pyopenjtalk-plus) `0.4.1.post10` core — zero C/C++ build dependencies, lock-free immutable dictionary sharing, stack-backed scratch-arena pipeline, and 100% differential parity against upstream `pyopenjtalk-plus`.
 

@@ -1,6 +1,6 @@
 # openjtalk-zig
 
-[English](README.md) | [简体中文](README.zh.md) | 日本語
+[English](README.md) | [简体中文](README.zh.md) | 日本語 | [ドキュメント (GitHub Pages)](https://davidxifeng.github.io/openjtalk-zig/)
 
 [`pyopenjtalk-plus`](https://github.com/tsukumijima/pyopenjtalk-plus) `0.4.1.post10` コアの純 Zig（Zig 0.17.1）実装です。C/C++ のビルド依存ゼロ、ロックフリーでスレッドセーフな不変辞書共有、スタック優先スクラッチアリーナによる高速パイプラインを備え、上流 `pyopenjtalk-plus` との 100% 差分一致を検証済みです。
 

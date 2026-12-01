@@ -1,6 +1,6 @@
 # openjtalk-zig
 
-[English](README.md) | 简体中文 | [日本語](README.ja.md)
+[English](README.md) | 简体中文 | [日本語](README.ja.md) | [在线文档 (GitHub Pages)](https://davidxifeng.github.io/openjtalk-zig/)
 
 基于纯 Zig（Zig 0.17.1）实现的 [`pyopenjtalk-plus`](https://github.com/tsukumijima/pyopenjtalk-plus) `0.4.1.post10` 核心引擎 —— 零 C/C++ 构建依赖、无锁不可变词典多线程共享、基于栈缓冲 Scratch Arena 的高性能管线，并与上游 `pyopenjtalk-plus` 保持 100% 差分一致。
 

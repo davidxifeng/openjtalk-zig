@@ -1,0 +1,1156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      var saved = localStorage.getItem("color-scheme");
+      if (saved === "light" || saved === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch (_) {}
+  </script>
+  <title>openjtalk-zig — Pure-Zig Japanese G2P &amp; Prosody Engine</title>
+  <meta name="description" content="Pure-Zig (0.17.1) implementation of pyopenjtalk-plus 0.4.1.post10 core: MeCab v102, OpenJTalk NJD, JPCommon, HTS full-context labels, and 100% differential parity.">
+  <style>
+    :root {
+      --bg-light: #fafafa;
+      --bg-dark: #0e1116;
+      --surface-light: #ffffff;
+      --surface-dark: #161b22;
+      --surface-alt-light: #f3f4f6;
+      --surface-alt-dark: #1e2530;
+      --border-light: #e4e7ec;
+      --border-dark: #2b3340;
+      --text-light: #111827;
+      --text-dark: #e6edf3;
+      --muted-light: #525d6d;
+      --muted-dark: #93a1b5;
+      --brand-light: #c87600;
+      --brand-dark: #f7a41d;
+      --brand-soft-light: #fff4e0;
+      --brand-soft-dark: #2a2011;
+      --ok-light: #0f7b4f;
+      --ok-dark: #3fb97c;
+      --code-bg-light: #161b22;
+      --code-bg-dark: #090c10;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-alt: var(--surface-alt-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --brand: var(--brand-light);
+      --brand-soft: var(--brand-soft-light);
+      --ok: var(--ok-light);
+      --code-bg: var(--code-bg-light);
+
+      color-scheme: light dark;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans", "Noto Sans CJK SC", "Noto Sans JP", sans-serif;
+      line-height: 1.65;
+      scroll-behavior: smooth;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-alt: var(--surface-alt-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --brand: var(--brand-dark);
+        --brand-soft: var(--brand-soft-dark);
+        --ok: var(--ok-dark);
+        --code-bg: var(--code-bg-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-alt: light-dark(var(--surface-alt-light), var(--surface-alt-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --brand: light-dark(var(--brand-light), var(--brand-dark));
+        --brand-soft: light-dark(var(--brand-soft-light), var(--brand-soft-dark));
+        --ok: light-dark(var(--ok-light), var(--ok-dark));
+        --code-bg: light-dark(var(--code-bg-light), var(--code-bg-dark));
+      }
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+      color-scheme: dark;
+    }
+    :root:has(> head > meta[name="color-scheme"][content="light"]) {
+      color-scheme: light;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 16px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--brand); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code, pre {
+      font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    }
+
+    .container {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Sticky Header */
+    header.topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      height: 58px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    .brand-mark {
+      display: inline-grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: var(--brand);
+      color: #111;
+      font-weight: 800;
+      font-size: 0.9rem;
+    }
+    nav.nav-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      font-size: 0.9rem;
+    }
+    nav.nav-links a { color: var(--muted); font-weight: 500; }
+    nav.nav-links a:hover { color: var(--text); text-decoration: none; }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .lang-group {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--surface-alt);
+    }
+    .lang-btn, .theme-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 5px 9px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .lang-btn[aria-pressed="true"] {
+      background: var(--brand);
+      color: #111;
+    }
+    .theme-btn {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-alt);
+      color: var(--text);
+      padding: 5px 10px;
+    }
+    .theme-btn:hover, .lang-btn:hover:not([aria-pressed="true"]) {
+      color: var(--text);
+      background: var(--border);
+    }
+
+    @media (max-width: 780px) {
+      nav.nav-links { display: none; }
+    }
+
+    /* Hero */
+    .hero {
+      padding: 56px 0 40px;
+      border-bottom: 1px solid var(--border);
+    }
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: var(--brand-soft);
+      color: var(--brand);
+      border: 1px solid color-mix(in srgb, var(--brand) 30%, transparent);
+    }
+    .badge.ok {
+      background: color-mix(in srgb, var(--ok) 14%, transparent);
+      color: var(--ok);
+      border-color: color-mix(in srgb, var(--ok) 30%, transparent);
+    }
+    .hero h1 {
+      margin: 0 0 12px;
+      font-size: clamp(2rem, 4.5vw, 2.9rem);
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+    }
+    .hero p.lead {
+      margin: 0 0 26px;
+      max-width: 760px;
+      font-size: 1.08rem;
+      color: var(--muted);
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 32px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 16px;
+      border-radius: 9px;
+      font-weight: 600;
+      font-size: 0.92rem;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      text-decoration: none;
+    }
+    .btn.primary {
+      background: var(--brand);
+      color: #111;
+      border-color: transparent;
+    }
+    .btn:hover { opacity: 0.9; text-decoration: none; }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 14px 16px;
+    }
+    .stat-val {
+      font-size: 1.45rem;
+      font-weight: 750;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+    .stat-val span { color: var(--brand); }
+    .stat-lbl {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    /* Sections */
+    section.doc-section {
+      padding: 46px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    section.doc-section:last-of-type { border-bottom: 0; }
+    h2.sec-title {
+      margin: 0 0 8px;
+      font-size: 1.55rem;
+      letter-spacing: -0.02em;
+    }
+    p.sec-sub {
+      margin: 0 0 24px;
+      color: var(--muted);
+      max-width: 720px;
+    }
+
+    /* Feature Grid */
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 1.02rem;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .card p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .card code {
+      font-size: 0.82em;
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: var(--surface-alt);
+      color: var(--text);
+    }
+
+    /* Code Tabs */
+    .tabs-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .tab-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      border-radius: 8px;
+      padding: 6px 13px;
+      font: inherit;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn[aria-selected="true"] {
+      background: var(--brand);
+      color: #111;
+      border-color: transparent;
+    }
+    .code-wrap {
+      position: relative;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--code-bg);
+    }
+    .code-wrap pre {
+      margin: 0;
+      padding: 18px 20px;
+      overflow-x: auto;
+      font-size: 0.855rem;
+      line-height: 1.6;
+      color: #e6edf3;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      border: 1px solid #30363d;
+      background: #21262d;
+      color: #c9d1d9;
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: #30363d; color: #fff; }
+    .tab-panel[hidden] { display: none; }
+
+    /* Responsive Table */
+    .table-wrapper {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface);
+    }
+    table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 0.88rem;
+      text-align: left;
+    }
+    thead th {
+      position: sticky;
+      top: 0;
+      background: var(--surface-alt);
+      color: var(--text);
+      font-weight: 650;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    tbody td, tbody th {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    tbody tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
+    tbody th { font-weight: 600; white-space: nowrap; }
+    table code {
+      font-size: 0.84em;
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: var(--surface-alt);
+    }
+
+    /* Architecture Pipeline */
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-bottom: 22px;
+    }
+    .pipe-step {
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--brand);
+      border-radius: 10px;
+      padding: 12px 13px;
+    }
+    .pipe-num {
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: var(--brand);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .pipe-name {
+      font-weight: 700;
+      font-size: 0.92rem;
+      margin: 2px 0 4px;
+    }
+    .pipe-desc {
+      font-size: 0.8rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+
+    /* Performance Bars */
+    .bench-list {
+      display: grid;
+      gap: 16px;
+    }
+    .bench-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .bench-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .bench-title { font-weight: 700; font-size: 0.98rem; }
+    .bench-gain {
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--ok);
+      background: color-mix(in srgb, var(--ok) 14%, transparent);
+      padding: 2px 9px;
+      border-radius: 999px;
+    }
+    .bar-row {
+      display: grid;
+      grid-template-columns: 74px 1fr 92px;
+      align-items: center;
+      gap: 10px;
+      margin: 6px 0;
+      font-size: 0.82rem;
+    }
+    .bar-track {
+      height: 11px;
+      border-radius: 999px;
+      background: var(--surface-alt);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+    }
+    .bar-fill.before { background: var(--muted); opacity: 0.5; }
+    .bar-fill.after { background: var(--brand); }
+    .bar-num {
+      text-align: right;
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-weight: 600;
+    }
+
+    footer {
+      padding: 32px 0 48px;
+      color: var(--muted);
+      font-size: 0.86rem;
+      text-align: center;
+    }
+    footer .links {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 10px;
+    }
+
+    /* Language visibility */
+    [data-lang] { display: none; }
+    html[data-ui-lang="zh"] [data-lang="zh"] { display: revert; }
+    html[data-ui-lang="en"] [data-lang="en"] { display: revert; }
+    html[data-ui-lang="ja"] [data-lang="ja"] { display: revert; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark">Z</span>
+        <span>openjtalk-zig</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features"><span data-lang="zh">功能</span><span data-lang="en">Features</span><span data-lang="ja">機能</span></a>
+        <a href="#examples"><span data-lang="zh">范例</span><span data-lang="en">Examples</span><span data-lang="ja">コード例</span></a>
+        <a href="#api"><span data-lang="zh">API</span><span data-lang="en">API</span><span data-lang="ja">API</span></a>
+        <a href="#internals"><span data-lang="zh">内部实现</span><span data-lang="en">Internals</span><span data-lang="ja">内部実装</span></a>
+        <a href="#performance"><span data-lang="zh">性能</span><span data-lang="en">Performance</span><span data-lang="ja">性能</span></a>
+      </nav>
+      <div class="controls">
+        <div class="lang-group" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-set-lang="zh" aria-pressed="true">中文</button>
+          <button type="button" class="lang-btn" data-set-lang="en" aria-pressed="false">EN</button>
+          <button type="button" class="lang-btn" data-set-lang="ja" aria-pressed="false">日本語</button>
+        </div>
+        <button type="button" class="theme-btn" id="theme-toggle" aria-label="Toggle color theme">◐</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="badge-row">
+        <span class="badge">Zig 0.17.1</span>
+        <span class="badge">pyopenjtalk-plus 0.4.1.post10</span>
+        <span class="badge ok">164 / 164 Parity</span>
+        <span class="badge ok">Zero C/C++ Build Deps</span>
+      </div>
+      <h1>openjtalk-zig</h1>
+      <p class="lead">
+        <span data-lang="zh">纯 Zig 实现的 <code>pyopenjtalk-plus 0.4.1.post10</code> 日语前端核心 —— 涵盖 MeCab v102、OpenJTalk NJD 六阶段管线、JPCommon 全上下文标签与韵律提取，无锁多线程共享词典，基于栈优先 Scratch Arena 实现微秒级 G2P。</span>
+        <span data-lang="en">Pure-Zig implementation of the <code>pyopenjtalk-plus 0.4.1.post10</code> Japanese frontend core — MeCab v102, 6-stage OpenJTalk NJD, JPCommon full-context labels &amp; prosody, lock-free immutable dictionary sharing, and microsecond stack-arena G2P.</span>
+        <span data-lang="ja"><code>pyopenjtalk-plus 0.4.1.post10</code> コアの純 Zig 実装。MeCab v102・OpenJTalk NJD 6 段階パイプライン・JPCommon フルコンテキストラベルおよび韻律抽出を C/C++ 依存ゼロで提供し、ロックフリー共有辞書とスタック優先アリーナでマイクロ秒級の G2P を実現します。</span>
+      </p>
+      <div class="hero-actions">
+        <a class="btn primary" href="#examples"><span data-lang="zh">快速上手</span><span data-lang="en">Quick Start</span><span data-lang="ja">クイックスタート</span></a>
+        <a class="btn" href="https://github.com/davidxifeng/openjtalk-zig" target="_blank" rel="noopener">GitHub Repo</a>
+        <a class="btn" href="https://github.com/davidxifeng/openjtalk-zig/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">ARCHITECTURE.md</a>
+        <a class="btn" href="https://github.com/davidxifeng/openjtalk-zig/blob/main/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-val"><span>12.71</span> µs</div>
+          <div class="stat-lbl"><span data-lang="zh">完整 plus G2P 平均耗时 / 句</span><span data-lang="en">Full plus G2P latency / sentence</span><span data-lang="ja">plus フル G2P 平均レイテンシ / 文</span></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val"><span>2.69</span> µs</div>
+          <div class="stat-lbl"><span data-lang="zh">MeCab v102 分词 / 句</span><span data-lang="en">MeCab v102 Viterbi / sentence</span><span data-lang="ja">MeCab v102 形態素解析 / 文</span></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val"><span>100%</span></div>
+          <div class="stat-lbl"><span data-lang="zh">上游差分一致（55 vanilla + 109 plus）</span><span data-lang="en">Differential parity (55 vanilla + 109 plus)</span><span data-lang="ja">上流差分一致（55 vanilla + 109 plus）</span></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val"><span>≤ 2</span> allocs</div>
+          <div class="stat-lbl"><span data-lang="zh">打包结果容器，单行 deinit() 释放</span><span data-lang="en">Packed result buffers, single deinit()</span><span data-lang="ja">連続パック戻り値、deinit() 1行で解放</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="features" class="doc-section">
+      <h2 class="sec-title"><span data-lang="zh">核心功能</span><span data-lang="en">Core Features</span><span data-lang="ja">主な機能</span></h2>
+      <p class="sec-sub">
+        <span data-lang="zh">完整覆盖日语 TTS 前端从原始文本规范化到音素、重音与韵律输出的全链路能力。</span>
+        <span data-lang="en">End-to-end Japanese TTS frontend from raw UTF-8 normalization through phonemes, accent estimation, and prosody formatting.</span>
+        <span data-lang="ja">生の UTF-8 日本語テキストから音素・アクセント推定・韻律出力まで、TTS フロントエンド全工程をカバーします。</span>
+      </p>
+
+      <div class="card-grid">
+        <article class="card">
+          <h3>MeCab v102 + 64B Viterbi</h3>
+          <p>
+            <span data-lang="zh">直读 <code>sys.dic</code> / <code>unk.dic</code> / <code>char.bin</code> / <code>matrix.bin</code> 及用户词典；支持 POSIX <code>mmap</code> 与 <code>openFromBuffers</code> 内存零拷贝加载，不可变线程安全。</span>
+            <span data-lang="en">Reads <code>sys.dic</code>, <code>unk.dic</code>, <code>char.bin</code>, <code>matrix.bin</code>, and user <code>.dic</code> files via POSIX <code>mmap</code> or zero-copy <code>openFromBuffers</code>. Strictly immutable &amp; lock-free.</span>
+            <span data-lang="ja"><code>sys.dic</code> / <code>unk.dic</code> / <code>char.bin</code> / <code>matrix.bin</code> とユーザー辞書に対応。<code>mmap</code> と <code>openFromBuffers</code> の両方に対応し、完全に不変・ロックフリーです。</span>
+          </p>
+        </article>
+        <article class="card">
+          <h3>NJD 6-Stage Pipeline</h3>
+          <p>
+            <span data-lang="zh">完整移植 <code>mecab2njd</code>、发音规则、数词/日期/电话/邮编/量词/约数规则、重音短语切分、重音核计算与元音无声化。</span>
+            <span data-lang="en">Complete port of <code>mecab2njd</code>, pronunciation, digit/date/phone/postal/counter rules, accent phrase &amp; accent type calculation, and vowel devoicing.</span>
+            <span data-lang="ja"><code>mecab2njd</code>・発音規則・数詞/日付/電話/郵便/助数詞ルール・アクセント句結合・アクセント核推定・母音無声化を完全移植。</span>
+          </p>
+        </article>
+        <article class="card">
+          <h3>JPCommon &amp; Prosody</h3>
+          <p>
+            <span data-lang="zh">提供 <code>g2p</code>、<code>g2pPhonemes</code>、<code>g2pKana</code>、<code>g2pKanaTokens</code>、HTS 全上下文标签与 <code>g2pProsody</code>（<code>default</code> / <code>prefix</code> / <code>numeric</code>）。</span>
+            <span data-lang="en">Provides <code>g2p</code>, <code>g2pPhonemes</code>, <code>g2pKana</code>, <code>g2pKanaTokens</code>, HTS full-context labels, and <code>g2pProsody</code> (<code>default</code> / <code>prefix</code> / <code>numeric</code>).</span>
+            <span data-lang="ja"><code>g2p</code>・<code>g2pPhonemes</code>・<code>g2pKana</code>・<code>g2pKanaTokens</code>・HTS フルコンテキストラベル・<code>g2pProsody</code>（3形式）に対応。</span>
+          </p>
+        </article>
+        <article class="card">
+          <h3>Embedded Binary Tables</h3>
+          <p>
+            <span data-lang="zh">内置二进制异体字表 <code>itaiji.bin</code>（17,351 条）、Unihan 读音表 <code>unihan.bin</code>（51,583 条）与 200 棵树纯 Zig <code>何</code> 随机森林 <code>nani_rf.bin</code>（47 KB，零 ONNX 依赖）。</span>
+            <span data-lang="en">Embeds compact binary <code>itaiji.bin</code> (17,351 entries), <code>unihan.bin</code> (51,583 entries), and a pure-Zig 200-tree <code>何</code> RandomForest (47 KB, zero ONNX Runtime).</span>
+            <span data-lang="ja">異体字表 <code>itaiji.bin</code>（17,351件）・Unihan <code>unihan.bin</code>（51,583件）・純 Zig 200決定木「何」予測器 <code>nani_rf.bin</code>（47 KB、ONNX不要）を同梱。</span>
+          </p>
+        </article>
+        <article class="card">
+          <h3>pyopenjtalk-plus Rules</h3>
+          <p>
+            <span data-lang="zh">内置 53 条上下文读音消歧、外来语片假名还原、旧国名、颜文字静音化、叠字（<code>々ゝゞヽヾ</code>）展开、罗马数字、长音/四假名还原与 <code>言う</code> 规范化。</span>
+            <span data-lang="en">Includes 53 context reading rules, loanword katakana restoration, old provinces, kaomoji silencing, odori-ji (<code>々ゝゞヽヾ</code>) expansion, Roman numerals, and pronunciation restoration.</span>
+            <span data-lang="ja">53種の文脈読みルール・外来語復元・旧国名・顔文字無音化・踊り字（<code>々ゝゞヽヾ</code>）展開・ローマ数字・発音復元オプションを完全網羅。</span>
+          </p>
+        </article>
+        <article class="card">
+          <h3>Extensibility &amp; Protection</h3>
+          <p>
+            <span data-lang="zh">支持用户词典读音保护（<code>is_reading_protected</code>）、外部同形异音词消歧钩子 <code>KanjiDisambiguator</code> 与格点候选枚举 <code>collectCandidates</code>。</span>
+            <span data-lang="en">Supports reading-protected user dictionaries (<code>is_reading_protected</code>), external <code>KanjiDisambiguator</code> hooks (e.g., Sudachi), and <code>collectCandidates</code>.</span>
+            <span data-lang="ja">ユーザー辞書の読み保護（<code>is_reading_protected</code>）、外部同形異音語解消フック <code>KanjiDisambiguator</code>、ラティス候補列挙 <code>collectCandidates</code> を装備。</span>
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Examples -->
+    <section id="examples" class="doc-section">
+      <h2 class="sec-title"><span data-lang="zh">安装与代码范例</span><span data-lang="en">Installation &amp; Examples</span><span data-lang="ja">導入とコード例</span></h2>
+      <p class="sec-sub">
+        <span data-lang="zh">所有多元素结果均通过单一 <code>defer result.deinit();</code> 释放，无需手动遍历释放每个字段。</span>
+        <span data-lang="en">Every multi-item result is packed into a self-contained buffer released with a single <code>defer result.deinit();</code>.</span>
+        <span data-lang="ja">複数要素を返す戻り値はすべて <code>defer result.deinit();</code> 1行で安全に解放できます。</span>
+      </p>
+
+      <div class="tabs-bar" role="tablist" aria-label="Code examples">
+        <button type="button" class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-install" id="tab-install">build.zig.zon</button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-g2p" id="tab-g2p">G2P &amp; Prosody</button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-dict" id="tab-dict">UserDic &amp; Memory</button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-hook" id="tab-hook">KanjiDisambiguator</button>
+      </div>
+
+      <div id="panel-install" class="tab-panel" role="tabpanel" aria-labelledby="tab-install">
+        <div class="code-wrap">
+          <button type="button" class="copy-btn" data-copy>Copy</button>
+<pre><code>// build.zig.zon
+.dependencies = .{
+    .openjtalk = .{
+        .url = "git+https://github.com/davidxifeng/openjtalk-zig#main",
+        .hash = "...", // run `zig fetch --save=openjtalk ...`
+    },
+},
+
+// build.zig
+const ojt_dep = b.dependency("openjtalk", .{ .target = target, .optimize = optimize });
+exe.root_module.addImport("openjtalk", ojt_dep.module("openjtalk"));</code></pre>
+        </div>
+      </div>
+
+      <div id="panel-g2p" class="tab-panel" role="tabpanel" aria-labelledby="tab-g2p" hidden>
+        <div class="code-wrap">
+          <button type="button" class="copy-btn" data-copy>Copy</button>
+<pre><code>const std = @import("std");
+const ojt = @import("openjtalk");
+
+pub fn demo(alloc: std.mem.Allocator) !void {
+    var dict = try ojt.Dictionary.open(alloc, "/path/to/openjtalk_dic", .{});
+    defer dict.deinit();
+
+    // Stateless, thread-safe engine handle
+    const engine = ojt.OpenJTalk.init(&amp;dict);
+
+    // 1. Space-joined phonemes ("ky o o w a i i t e N k i d e s U")
+    const phonemes = try engine.g2p(alloc, "今日はいい天気です。", .{});
+    defer alloc.free(phonemes);
+
+    // 2. Direct phoneme token list (zero join/split overhead)
+    var tokens = try engine.g2pPhonemes(alloc, "今日はいい天気です。", .{});
+    defer tokens.deinit();
+
+    // 3. Katakana reading (joined or per-morpheme tokens)
+    const kana = try engine.g2pKana(alloc, "今日はいい天気です。", .{});
+    defer alloc.free(kana);
+
+    // 4. Full NJD features, HTS full-context labels &amp; prosody
+    var features = try engine.runFrontend(alloc, "今日はいい天気です。", .{});
+    defer features.deinit();
+
+    var labels = try engine.extractFullcontext(alloc, "今日はいい天気です。", .{});
+    defer labels.deinit();
+
+    var prosody = try engine.g2pProsody(alloc, "今日はいい天気です。", .{ .format = .default });
+    defer prosody.deinit();
+}</code></pre>
+        </div>
+      </div>
+
+      <div id="panel-dict" class="tab-panel" role="tabpanel" aria-labelledby="tab-dict" hidden>
+        <div class="code-wrap">
+          <button type="button" class="copy-btn" data-copy>Copy</button>
+<pre><code>// Reading-protected user dictionaries
+var dict = try ojt.Dictionary.open(alloc, "/path/to/openjtalk_dic", .{
+    .user_dics = &amp;.{
+        .{ .path = "/path/to/custom.dic", .is_reading_protected = true },
+    },
+});
+defer dict.deinit();
+
+// Zero-copy in-memory loading (e.g., embedded assets / sandboxed runtimes)
+var mem_dict = try ojt.Dictionary.openFromBuffers(alloc, .{
+    .sys_dic = sys_bytes,
+    .unk_dic = unk_bytes,
+    .char_bin = char_bytes,
+    .matrix_bin = matrix_bytes,
+});
+defer mem_dict.deinit();</code></pre>
+        </div>
+      </div>
+
+      <div id="panel-hook" class="tab-panel" role="tabpanel" aria-labelledby="tab-hook" hidden>
+        <div class="code-wrap">
+          <button type="button" class="copy-btn" data-copy>Copy</button>
+<pre><code>const Hook = struct {
+    fn apply(_: *anyopaque, arena: std.mem.Allocator, _: []const u8, features: *std.ArrayList(ojt.NJDFeature)) !void {
+        for (features.items) |*f| {
+            if (std.mem.eql(u8, f.string, "今日")) {
+                try ojt.NJDFeature.replaceField(arena, &amp;f.read, "コンニチ");
+                try ojt.NJDFeature.replaceField(arena, &amp;f.pron, "コンニチ");
+                f.mora_size = 4;
+            }
+        }
+    }
+};
+
+var hook = Hook{};
+var feats = try engine.runFrontend(alloc, "今日は良い天気です。", .{
+    .kanji_disambiguator = .{ .ctx = &amp;hook, .applyFn = Hook.apply },
+});
+defer feats.deinit();</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- API Overview -->
+    <section id="api" class="doc-section">
+      <h2 class="sec-title"><span data-lang="zh">API 一览</span><span data-lang="en">API Reference</span><span data-lang="ja">API リファレンス</span></h2>
+      <p class="sec-sub">
+        <span data-lang="zh">公开入口集中在 <code>Dictionary</code> 与 <code>OpenJTalk</code> 两个类型上，并额外提供 <code>normalizeForMecab</code> / <code>makeLabel</code> / <code>extractPhonemes</code> / <code>extractKana</code> / <code>extractKanaTokens</code> / <code>formatProsody</code> 等无状态纯函数。</span>
+        <span data-lang="en">Public entry points center on <code>Dictionary</code> and <code>OpenJTalk</code>, plus stateless helpers (<code>normalizeForMecab</code>, <code>makeLabel</code>, <code>extractPhonemes</code>, <code>extractKana</code>, <code>extractKanaTokens</code>, <code>formatProsody</code>).</span>
+        <span data-lang="ja">公開 API は <code>Dictionary</code> と <code>OpenJTalk</code> に集約され、さらに生成済みデータ向けのステートレス関数も提供しています。</span>
+      </p>
+
+      <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="api-table-title">
+        <table>
+          <caption id="api-table-title" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);">Public API Reference</caption>
+          <thead>
+            <tr>
+              <th><span data-lang="zh">方法</span><span data-lang="en">Method</span><span data-lang="ja">メソッド</span></th>
+              <th><span data-lang="zh">返回类型</span><span data-lang="en">Return</span><span data-lang="ja">戻り値</span></th>
+              <th><span data-lang="zh">释放方式</span><span data-lang="en">Cleanup</span><span data-lang="ja">解放</span></th>
+              <th><span data-lang="zh">说明</span><span data-lang="en">Description</span><span data-lang="ja">説明</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th><code>Dictionary.open(alloc, dir, opts)</code></th>
+              <td><code>Dictionary</code></td>
+              <td><code>dict.deinit()</code></td>
+              <td><span data-lang="zh">通过 <code>mmap</code> 打开 MeCab v102 词典目录及用户词典</span><span data-lang="en"><code>mmap</code>-open MeCab v102 dictionary + optional user <code>.dic</code>s</span><span data-lang="ja">MeCab v102 辞書とユーザー辞書を <code>mmap</code> で開く</span></td>
+            </tr>
+            <tr>
+              <th><code>Dictionary.openFromBuffers(alloc, bufs)</code></th>
+              <td><code>Dictionary</code></td>
+              <td><code>dict.deinit()</code></td>
+              <td><span data-lang="zh">直接从内存字节切片初始化词典（零拷贝）</span><span data-lang="en">Open dictionary directly from in-memory slices</span><span data-lang="ja">メモリ上のスライスからゼロコピーで辞書を開く</span></td>
+            </tr>
+            <tr>
+              <th><code>engine.g2p(alloc, text, opts)</code></th>
+              <td><code>[]u8</code></td>
+              <td><code>alloc.free(s)</code></td>
+              <td><span data-lang="zh">拼接音素串（可自定义 <code>separator</code>）或片假名串（<code>kana = true</code>）</span><span data-lang="en">Joined phonemes (<code>separator</code>) or katakana (<code>kana = true</code>)</span><span data-lang="ja">連結音素列（<code>separator</code> 指定可）またはカタカナ列</span></td>
+            </tr>
+            <tr>
+              <th><code>engine.g2pPhonemes(alloc, text, opts)</code></th>
+              <td><code>StringList</code></td>
+              <td><code>list.deinit()</code></td>
+              <td><span data-lang="zh">直接返回音素 Token 列表（对应 <code>join=False</code>）</span><span data-lang="en">Phoneme token list (equivalent to <code>join=False</code>)</span><span data-lang="ja">音素トークン配列（<code>join=False</code> 相当）</span></td>
+            </tr>
+            <tr>
+              <th><code>engine.g2pKana(alloc, text, opts)</code></th>
+              <td><code>[]u8</code></td>
+              <td><code>alloc.free(s)</code></td>
+              <td><span data-lang="zh">拼接后的片假名发音字符串</span><span data-lang="en">Joined katakana pronunciation string</span><span data-lang="ja">連結されたカタカナ発音文字列</span></td>
+            </tr>
+            <tr>
+              <th><code>engine.g2pKanaTokens(alloc, text, opts)</code></th>
+              <td><code>StringList</code></td>
+              <td><code>list.deinit()</code></td>
+              <td><span data-lang="zh">按形态素切分的片假名列表</span><span data-lang="en">Per-morpheme katakana token list</span><span data-lang="ja">形態素単位のカタカナ配列</span></td>
+            </tr>
+            <tr>
+              <th><code>engine.g2pProsody(alloc, text, opts)</code></th>
+              <td><code>StringList</code></td>
+              <td><code>list.deinit()</code></td>
+              <td><span data-lang="zh">高低音与韵律边界标记音素列（<code>default</code> / <code>prefix</code> / <code>numeric</code>）</span><span data-lang="en">Prosody-annotated symbols (<code>default</code> / <code>prefix</code> / <code>numeric</code>)</span><span data-lang="ja">ピッチ・韻律境界付き音素列（3形式）</span></td>
+            </tr>
+            <tr>
+              <th><code>engine.extractFullcontext(alloc, text, opts)</code></th>
+              <td><code>StringList</code></td>
+              <td><code>list.deinit()</code></td>
+              <td><span data-lang="zh">HTS 全上下文标签序列</span><span data-lang="en">HTS full-context labels</span><span data-lang="ja">HTS フルコンテキストラベル列</span></td>
+            </tr>
+            <tr>
+              <th><code>engine.runFrontend(alloc, text, opts)</code></th>
+              <td><code>FeatureList</code></td>
+              <td><code>list.deinit()</code></td>
+              <td><span data-lang="zh">完整 <code>pyopenjtalk-plus</code> 前端 NJD 特征列表</span><span data-lang="en">Full <code>pyopenjtalk-plus</code> NJD feature list</span><span data-lang="ja"><code>pyopenjtalk-plus</code> 完全フロントエンド NJD 特徴量</span></td>
+            </tr>
+            <tr>
+              <th><code>engine.runFrontendVanilla(alloc, text)</code></th>
+              <td><code>FeatureList</code></td>
+              <td><code>list.deinit()</code></td>
+              <td><span data-lang="zh">原生 OpenJTalk NJD 特征列表（无 plus 规则）</span><span data-lang="en">Vanilla OpenJTalk NJD features</span><span data-lang="ja">バニラ OpenJTalk NJD 特徴量</span></td>
+            </tr>
+            <tr>
+              <th><code>engine.runMecab(alloc, text)</code></th>
+              <td><code>StringList</code></td>
+              <td><code>list.deinit()</code></td>
+              <td><span data-lang="zh">MeCab 特征 CSV 列表（已过滤 <code>記号,空白</code>）</span><span data-lang="en">MeCab CSV lines (excluding whitespace symbols)</span><span data-lang="ja">MeCab 特徴 CSV 列（空白記号を除外）</span></td>
+            </tr>
+            <tr>
+              <th><code>engine.runMecabDetailed(alloc, text)</code></th>
+              <td><code>DetailedMecabResult</code></td>
+              <td><code>res.deinit()</code></td>
+              <td><span data-lang="zh">MeCab CSV + 含字符跨度与代价的 <code>MeCabMorph</code></span><span data-lang="en">MeCab CSV + detailed <code>MeCabMorph</code> spans &amp; costs</span><span data-lang="ja">MeCab CSV + スパン・コスト付き <code>MeCabMorph</code></span></td>
+            </tr>
+            <tr>
+              <th><code>engine.collectCandidates(alloc, text)</code></th>
+              <td><code>CandidateList</code></td>
+              <td><code>list.deinit()</code></td>
+              <td><span data-lang="zh">枚举格点全部候选节点（供外部消歧器使用）</span><span data-lang="en">All Viterbi lattice candidates for external selectors</span><span data-lang="ja">外部読み選択器向けの全ラティス候補ノード</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Internals -->
+    <section id="internals" class="doc-section">
+      <h2 class="sec-title"><span data-lang="zh">内部实现与架构</span><span data-lang="en">Internal Architecture</span><span data-lang="ja">内部実装とアーキテクチャ</span></h2>
+      <p class="sec-sub">
+        <span data-lang="zh">采用「不可变词典 + 16 KB 栈优先 Scratch Arena + 紧凑打包输出」三层内存架构，全流程无锁且热点全部 O(1) 化。</span>
+        <span data-lang="en">Built on a 3-tier memory model (immutable mmap dictionary → 16 KB stack-first ScratchArena → ≤2-allocation packed outputs) with comptime O(1) tables across hot loops.</span>
+        <span data-lang="ja">不変辞書・16 KB スタック優先 ScratchArena・連続パック出力の 3 層メモリ設計により、ロックフリーかつ高キャッシュ効率で動作します。</span>
+      </p>
+
+      <div class="pipeline" aria-label="Processing pipeline">
+        <div class="pipe-step">
+          <div class="pipe-num">Stage 1</div>
+          <div class="pipe-name">Pre-Process</div>
+          <div class="pipe-desc">Unicode NFC/NFKC, <code>itaiji.bin</code>, Roman numerals, kaomoji pre-scan (0-alloc fast path)</div>
+        </div>
+        <div class="pipe-step">
+          <div class="pipe-num">Stage 2</div>
+          <div class="pipe-name">text2mecab</div>
+          <div class="pipe-desc">Fullwidth UTF-8 conversion, O(1) halfwidth katakana table, IVS/VS stripping</div>
+        </div>
+        <div class="pipe-step">
+          <div class="pipe-num">Stage 3</div>
+          <div class="pipe-name">MeCab Viterbi</div>
+          <div class="pipe-desc">Darts Double-Array Trie, 64B <code>LatticeNode</code> (<code>u32</code> indices), numeral boundary reparse</div>
+        </div>
+        <div class="pipe-step">
+          <div class="pipe-num">Stage 4</div>
+          <div class="pipe-name">NJD 6-Stage</div>
+          <div class="pipe-desc">Zero-copy CSV slicing, <code>StaticStringMap</code> pron/unvoice, digit/accent phrase/type</div>
+        </div>
+        <div class="pipe-step">
+          <div class="pipe-num">Stage 5</div>
+          <div class="pipe-name">Plus Post-Proc</div>
+          <div class="pipe-desc">200-tree <code>何</code> RF, <code>trigger_surfaces</code> 53 rules, loanword, Unihan, odori, accent fixes</div>
+        </div>
+        <div class="pipe-step">
+          <div class="pipe-num">Stage 6</div>
+          <div class="pipe-name">JPCommon</div>
+          <div class="pipe-desc">Direct phoneme fast path (no 5-tier tree) &amp; O(N) finalized HTS label / prosody builder</div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <h3><span data-lang="zh">三层内存所有权模型</span><span data-lang="en">3-Tier Memory Ownership</span><span data-lang="ja">3 層メモリ所有権モデル</span></h3>
+          <p>
+            <span data-lang="zh"><strong>Tier 1</strong>：<code>Dictionary</code> 只读 <code>mmap</code> 或借用外部切片，零可变状态。<br>
+            <strong>Tier 2</strong>：每次调用创建 <code>ScratchArena(16384)</code>（基于 Zig 0.17.1 <code>BufferFirstAllocator</code> + <code>ArenaAllocator</code>），常规句子全程停留在栈上，<code>loadMecabFeature</code> 从 22 次堆分配降至 0 次。<br>
+            <strong>Tier 3</strong>：出口处一次性打包到连续 <code>buf: []u8</code>，调用方单行 <code>deinit()</code> 即释放完毕。</span>
+            <span data-lang="en"><strong>Tier 1</strong>: Read-only <code>mmap</code> or borrowed slices in <code>Dictionary</code>, zero mutable state.<br>
+            <strong>Tier 2</strong>: Per-call <code>ScratchArena(16384)</code> (Zig 0.17.1 <code>BufferFirstAllocator</code> + <code>ArenaAllocator</code>) keeps typical sentences in L1 stack memory; <code>loadMecabFeature</code> drops from 22 heap allocs/morph to 0.<br>
+            <strong>Tier 3</strong>: Packed into a contiguous <code>buf: []u8</code> at the API boundary for O(1) teardown.</span>
+            <span data-lang="ja"><strong>Tier 1</strong>：<code>Dictionary</code> は読み取り専用 <code>mmap</code> またはスライス借用で可変状態ゼロ。<br>
+            <strong>Tier 2</strong>：呼び出しごとの <code>ScratchArena(16384)</code>（<code>BufferFirstAllocator</code> + <code>ArenaAllocator</code>）により通常文はスタック内で完結し、<code>loadMecabFeature</code> の確保回数を 22 回から 0 回へ削減。<br>
+            <strong>Tier 3</strong>：API 境界で連続 <code>buf: []u8</code> へパックし、<code>deinit()</code> 1行で解放します。</span>
+          </p>
+        </div>
+        <div class="card">
+          <h3><span data-lang="zh">内嵌二进制资源（<code>src/data/</code>）</span><span data-lang="en">Embedded Binary Assets (<code>src/data/</code>)</span><span data-lang="ja">埋め込みバイナリ資産（<code>src/data/</code>）</span></h3>
+          <p>
+            <span data-lang="zh">由 <code>tools/gen_tables.py</code> 从上游包离线编译为小端紧凑二进制，零运行期解析开销：<br>
+            • <code>itaiji.bin</code>（139 KB）：17,351 条有序 <code>(u32, u32)</code> 异体字映射，二分查找。<br>
+            • <code>unihan.bin</code>（631 KB）：51,583 条有序汉字索引 + 去重 UTF-8 假名池。<br>
+            • <code>nani_rf.bin</code>（47 KB）：6 列 OHE 字符串池 + 200 棵扁平决策树（12B/节点）。</span>
+            <span data-lang="en">Precompiled offline by <code>tools/gen_tables.py</code> into compact little-endian binaries with zero startup parsing:<br>
+            • <code>itaiji.bin</code> (139 KB): 17,351 sorted <code>(u32, u32)</code> variant-kanji pairs (binary search).<br>
+            • <code>unihan.bin</code> (631 KB): 51,583 sorted kanji records + deduplicated UTF-8 kana pool.<br>
+            • <code>nani_rf.bin</code> (47 KB): 6-column OHE pool + 200 flat decision trees (12 B/node).</span>
+            <span data-lang="ja"><code>tools/gen_tables.py</code> で事前コンパイル済みのリトルエンディアン資産（起動時パース不要）：<br>
+            • <code>itaiji.bin</code>（139 KB）：17,351 件のソート済み異体字ペア（二分探索）。<br>
+            • <code>unihan.bin</code>（631 KB）：51,583 件の漢字索引＋重複排除 UTF-8 読みプール。<br>
+            • <code>nani_rf.bin</code>（47 KB）：6 列 OHE 文字列プール＋200 決定木（12B/ノード）。</span>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Performance -->
+    <section id="performance" class="doc-section">
+      <h2 class="sec-title"><span data-lang="zh">性能与差分校验</span><span data-lang="en">Performance &amp; Differential Parity</span><span data-lang="ja">性能ベンチマークと差分検証</span></h2>
+      <p class="sec-sub">
+        <span data-lang="zh">在完整 <code>pyopenjtalk-plus 0.4.1.post10</code> 词典下，使用 <code>-Doptimize=ReleaseFast</code> 对 20 条涵盖数词、外来语、颜文字、异体字、踊り字与语境消歧的日语例句连续运行 200 轮（4,000 次调用）实测。</span>
+        <span data-lang="en">Measured in <code>-Doptimize=ReleaseFast</code> against the full <code>pyopenjtalk-plus 0.4.1.post10</code> dictionary over 20 representative Japanese sentences × 200 iterations (4,000 calls).</span>
+        <span data-lang="ja">完全版 <code>pyopenjtalk-plus 0.4.1.post10</code> 辞書・<code>-Doptimize=ReleaseFast</code> にて、代表的な日本語 20 文 × 200 反復（計 4,000 呼び出し）を実測した結果です。</span>
+      </p>
+
+      <div class="bench-list">
+        <div class="bench-item">
+          <div class="bench-head">
+            <span class="bench-title"><code>runMecab</code> (MeCab v102 Viterbi)</span>
+            <span class="bench-gain">1.60× faster (-37%)</span>
+          </div>
+          <div class="bar-row">
+            <span>Before</span>
+            <div class="bar-track"><div class="bar-fill before" style="width: 100%"></div></div>
+            <span class="bar-num">4.30 µs</span>
+          </div>
+          <div class="bar-row">
+            <span>After</span>
+            <div class="bar-track"><div class="bar-fill after" style="width: 62.6%"></div></div>
+            <span class="bar-num">2.69 µs</span>
+          </div>
+        </div>
+
+        <div class="bench-item">
+          <div class="bench-head">
+            <span class="bench-title"><code>g2p</code> (Full <code>pyopenjtalk-plus</code> Pipeline)</span>
+            <span class="bench-gain">2.06× faster (-51%)</span>
+          </div>
+          <div class="bar-row">
+            <span>Before</span>
+            <div class="bar-track"><div class="bar-fill before" style="width: 100%"></div></div>
+            <span class="bar-num">26.17 µs</span>
+          </div>
+          <div class="bar-row">
+            <span>After</span>
+            <div class="bar-track"><div class="bar-fill after" style="width: 48.6%"></div></div>
+            <span class="bar-num">12.71 µs</span>
+          </div>
+        </div>
+
+        <div class="bench-item">
+          <div class="bench-head">
+            <span class="bench-title"><code>extractFullcontext</code> (HTS Full-Context Labels)</span>
+            <span class="bench-gain">1.74× faster (-42%)</span>
+          </div>
+          <div class="bar-row">
+            <span>Before</span>
+            <div class="bar-track"><div class="bar-fill before" style="width: 100%"></div></div>
+            <span class="bar-num">33.28 µs</span>
+          </div>
+          <div class="bar-row">
+            <span>After</span>
+            <div class="bar-track"><div class="bar-fill after" style="width: 57.6%"></div></div>
+            <span class="bar-num">19.17 µs</span>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top: 22px;" class="code-wrap">
+        <button type="button" class="copy-btn" data-copy>Copy</button>
+<pre><code># Unit &amp; mini-dictionary tests (zero-leak verified via std.testing.allocator)
+zig build test --summary all
+
+# Differential parity against upstream pyopenjtalk-plus 0.4.1.post10
+zig build -Doptimize=ReleaseFast
+python3 tools/diff_oracle.py --vanilla --dict /path/to/openjtalk_dic   # 55/55 exact
+python3 tools/diff_oracle.py --dict /path/to/openjtalk_dic             # 109/109 exact
+
+# Built-in micro-benchmark
+./zig-out/bin/openjtalk-oracle --dict /path/to/openjtalk_dic --bench 200</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container">
+    <div class="links">
+      <a href="https://github.com/davidxifeng/openjtalk-zig" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/davidxifeng/openjtalk-zig/blob/main/README.md" target="_blank" rel="noopener">README (EN)</a>
+      <a href="https://github.com/davidxifeng/openjtalk-zig/blob/main/README.zh.md" target="_blank" rel="noopener">README (中文)</a>
+      <a href="https://github.com/davidxifeng/openjtalk-zig/blob/main/README.ja.md" target="_blank" rel="noopener">README (日本語)</a>
+      <a href="https://github.com/davidxifeng/openjtalk-zig/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
+      <a href="https://github.com/davidxifeng/openjtalk-zig/blob/main/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a>
+    </div>
+    <div>MIT License · Ported from Open JTalk (3-Clause BSD) &amp; pyopenjtalk-plus (MIT)</div>
+  </footer>
+
+  <script>
+    (function () {
+      // 1. Trilingual UI switcher (zh / en / ja)
+      var html = document.documentElement;
+      var langBtns = document.querySelectorAll("[data-set-lang]");
+      var htmlLangMap = { zh: "zh-CN", en: "en", ja: "ja" };
+
+      function applyLang(lang) {
+        if (!htmlLangMap[lang]) lang = "zh";
+        html.setAttribute("data-ui-lang", lang);
+        html.setAttribute("lang", htmlLangMap[lang]);
+        langBtns.forEach(function (btn) {
+          btn.setAttribute("aria-pressed", btn.dataset.setLang === lang ? "true" : "false");
+        });
+        try { localStorage.setItem("ojt-docs-lang", lang); } catch (_) {}
+      }
+
+      var initLang = "zh";
+      try {
+        var storedLang = localStorage.getItem("ojt-docs-lang");
+        if (storedLang && htmlLangMap[storedLang]) {
+          initLang = storedLang;
+        } else {
+          var nav = (navigator.language || "").toLowerCase();
+          if (nav.startsWith("ja")) initLang = "ja";
+          else if (nav.startsWith("en")) initLang = "en";
+        }
+      } catch (_) {}
+      applyLang(initLang);
+
+      langBtns.forEach(function (btn) {
+        btn.addEventListener("click", function () { applyLang(btn.dataset.setLang); });
+      });
+
+      // 2. Two-state dark mode toggle (follows modern-web-guidance: reverts to system when matching OS)
+      var metaScheme = document.querySelector('meta[name="color-scheme"]');
+      var themeBtn = document.getElementById("theme-toggle");
+      var mqDark = window.matchMedia("(prefers-color-scheme: dark)");
+
+      function currentRenderedScheme() {
+        var c = metaScheme.content;
+        if (c === "light" || c === "dark") return c;
+        return mqDark.matches ? "dark" : "light";
+      }
+
+      themeBtn.addEventListener("click", function () {
+        var target = currentRenderedScheme() === "dark" ? "light" : "dark";
+        var sys = mqDark.matches ? "dark" : "light";
+        if (target === sys) {
+          try { localStorage.removeItem("color-scheme"); } catch (_) {}
+          metaScheme.content = "light dark";
+        } else {
+          try { localStorage.setItem("color-scheme", target); } catch (_) {}
+          metaScheme.content = target;
+        }
+      });
+
+      window.addEventListener("storage", function (e) {
+        if (e.key === "color-scheme") {
+          metaScheme.content = (e.newValue === "light" || e.newValue === "dark") ? e.newValue : "light dark";
+        }
+      });
+
+      // 3. Accessible code tabs
+      var tabs = document.querySelectorAll('[role="tab"]');
+      var panels = document.querySelectorAll('[role="tabpanel"]');
+      tabs.forEach(function (tab) {
+        tab.addEventListener("click", function () {
+          tabs.forEach(function (t) { t.setAttribute("aria-selected", t === tab ? "true" : "false"); });
+          var targetId = tab.getAttribute("aria-controls");
+          panels.forEach(function (p) { p.hidden = p.id !== targetId; });
+        });
+      });
+
+      // 4. Copy buttons
+      document.querySelectorAll("[data-copy]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var code = btn.parentElement.querySelector("pre code").textContent;
+          if (navigator.clipboard) {
+            navigator.clipboard.writeText(code).then(function () {
+              var old = btn.textContent;
+              btn.textContent = "Copied!";
+              setTimeout(function () { btn.textContent = old; }, 1400);
+            });
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
