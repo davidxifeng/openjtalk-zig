@@ -1,11 +1,44 @@
 //! `openjtalk-zig`: Pure-Zig implementation of `pyopenjtalk-plus 0.4.1.post10` core.
+//!
+//! ## Quick Start
+//! ```zig
+//! const ojt = @import("openjtalk");
+//!
+//! var dict = try ojt.Dictionary.open(alloc, "/path/to/openjtalk_dic", .{});
+//! defer dict.deinit();
+//!
+//! const engine = ojt.OpenJTalk.init(&dict);
+//!
+//! // Space-joined phonemes (or katakana via `.{ .kana = true }`)
+//! const phonemes = try engine.g2p(alloc, "今日はいい天気です。", .{});
+//! defer alloc.free(phonemes);
+//!
+//! // Phoneme token list (no intermediate join/split)
+//! var tokens = try engine.g2pPhonemes(alloc, "今日はいい天気です。", .{});
+//! defer tokens.deinit();
+//!
+//! // Full NJD features / HTS full-context labels / Prosody
+//! var features = try engine.runFrontend(alloc, "今日はいい天気です。", .{});
+//! defer features.deinit();
+//!
+//! var labels = try engine.extractFullcontext(alloc, "今日はいい天気です。", .{});
+//! defer labels.deinit();
+//!
+//! var prosody = try engine.g2pProsody(alloc, "今日はいい天気です。", .{});
+//! defer prosody.deinit();
+//! ```
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
+// ---------------------------------------------------------------------------
+// Submodules (exposed for advanced usage, testing, and custom pipelines)
+
 pub const types = @import("types.zig");
 pub const unicode = @import("unicode.zig");
 pub const text2mecab = @import("text2mecab.zig");
+pub const frontend = @import("frontend.zig");
+
 pub const mecab = struct {
     pub const mmap_file = @import("mecab/mmap_file.zig");
     pub const dict = @import("mecab/dict.zig");
@@ -14,6 +47,7 @@ pub const mecab = struct {
     pub const symbols = @import("mecab/symbols.zig");
     pub const viterbi = @import("mecab/viterbi.zig");
 };
+
 pub const njd = struct {
     pub const node = @import("njd/node.zig");
     pub const pronunciation = @import("njd/pronunciation.zig");
@@ -24,10 +58,12 @@ pub const njd = struct {
     pub const unvoiced_vowel = @import("njd/unvoiced_vowel.zig");
     pub const pipeline = @import("njd/pipeline.zig");
 };
+
 pub const jpcommon = struct {
     pub const core = @import("jpcommon/jpcommon.zig");
     pub const prosody = @import("jpcommon/prosody.zig");
 };
+
 pub const plus = struct {
     pub const itaiji = @import("plus/itaiji.zig");
     pub const roman_numeral = @import("plus/roman_numeral.zig");
@@ -41,17 +77,39 @@ pub const plus = struct {
     pub const kaomoji = @import("plus/kaomoji.zig");
 };
 
+// ---------------------------------------------------------------------------
+// Top-level Public Types
+
 pub const Dictionary = mecab.viterbi.Dictionary;
+pub const DictionaryOptions = types.DictionaryOptions;
+pub const DictionaryBuffers = types.DictionaryBuffers;
+pub const UserDicSpec = types.UserDicSpec;
+pub const UserDicBuffer = types.UserDicBuffer;
+
 pub const NJDFeature = types.NJDFeature;
 pub const MeCabMorph = types.MeCabMorph;
+pub const CandidateNode = types.CandidateNode;
+pub const CharSpan = types.CharSpan;
+
+pub const StringList = types.StringList;
+pub const FeatureList = types.FeatureList;
+pub const DetailedMecabResult = types.DetailedMecabResult;
+pub const CandidateList = types.CandidateList;
+
 pub const FrontendOptions = types.FrontendOptions;
 pub const G2pOptions = types.G2pOptions;
-pub const UserDicSpec = types.UserDicSpec;
+pub const ProsodyOptions = types.ProsodyOptions;
 pub const ProsodyFormat = types.ProsodyFormat;
+pub const ProsodyPitch = types.ProsodyPitch;
 pub const NormalizeMode = types.NormalizeMode;
 pub const IuPronunciation = types.IuPronunciation;
 pub const KanjiDisambiguator = types.KanjiDisambiguator;
 
+/// Stateless, thread-safe Japanese text-to-phoneme / prosody engine backed by a shared immutable `Dictionary`.
+///
+/// Multiple threads may share a single `OpenJTalk` (and its `*const Dictionary`) concurrently
+/// with zero locks: every call uses its own stack-backed scratch arena and writes only to
+/// caller-owned outputs.
 pub const OpenJTalk = struct {
     dict: *const Dictionary,
 
@@ -59,300 +117,277 @@ pub const OpenJTalk = struct {
         return .{ .dict = dict };
     }
 
+    // --- Preprocessing & MeCab ---
+
+    /// Normalize raw UTF-8 text into MeCab's fullwidth UTF-8 representation (`text2mecab`).
     pub fn normalizeForMecab(alloc: Allocator, text: []const u8) Allocator.Error![]u8 {
         return text2mecab.normalizeForMecab(alloc, text);
     }
 
-    pub fn runMecab(self: *const OpenJTalk, alloc: Allocator, text: []const u8) ![][]u8 {
+    /// Run MeCab tokenization and return filtered `surface,pos,...` CSV lines (excluding `記号,空白`).
+    pub fn runMecab(self: *const OpenJTalk, alloc: Allocator, text: []const u8) Allocator.Error!StringList {
         return mecab.viterbi.runMecab(alloc, self.dict, text);
     }
 
-    pub fn runMecabDetailed(self: *const OpenJTalk, alloc: Allocator, text: []const u8) !mecab.viterbi.DetailedMecabResult {
+    /// Run MeCab tokenization and return both filtered CSV lines and detailed morphemes (spans, costs, dict index).
+    pub fn runMecabDetailed(self: *const OpenJTalk, alloc: Allocator, text: []const u8) Allocator.Error!DetailedMecabResult {
         return mecab.viterbi.runMecabDetailed(alloc, self.dict, text);
     }
 
-    /// Run OpenJTalk's core vanilla frontend (`run_frontend` with `use_vanilla=true`).
-    pub fn runFrontendVanilla(self: *const OpenJTalk, alloc: Allocator, text: []const u8) ![]NJDFeature {
-        const mecab_feats = try self.runMecab(alloc, text);
-        defer types.freeStrings(alloc, mecab_feats);
-        return njd.pipeline.runNjdFromMecab(alloc, mecab_feats, .{
-            .restore_unknown_katakana = false,
-            .modify_numeral_reading = false,
-        });
+    /// Enumerate all lattice candidate nodes for external reading disambiguators (e.g., `tsqyomi`).
+    pub fn collectCandidates(self: *const OpenJTalk, alloc: Allocator, text: []const u8) Allocator.Error!CandidateList {
+        return mecab.viterbi.collectCandidates(alloc, self.dict, text);
+    }
+
+    // --- NJD Frontend ---
+
+    /// Run OpenJTalk's core vanilla frontend (`use_vanilla = true`, no `pyopenjtalk-plus` rules).
+    pub fn runFrontendVanilla(self: *const OpenJTalk, alloc: Allocator, text: []const u8) Allocator.Error!FeatureList {
+        var scratch = types.ScratchArena(16384).init(alloc);
+        defer scratch.deinit();
+
+        const list = try frontend.runFrontendVanillaArena(scratch.allocator(), self.dict, text);
+        return FeatureList.pack(alloc, list.items);
     }
 
     /// Run the full `pyopenjtalk-plus 0.4.1.post10` frontend (pre-processing -> MeCab -> NJD -> post-processing).
-    pub fn runFrontend(self: *const OpenJTalk, alloc: Allocator, raw_text: []const u8, opts: FrontendOptions) ![]NJDFeature {
-        const has_kaomoji = if (!opts.use_vanilla) blk: {
-            const parts = try plus.kaomoji.findKaomojiParts(alloc, raw_text);
-            defer alloc.free(parts);
-            break :blk parts.len > 0;
-        } else false;
+    pub fn runFrontend(self: *const OpenJTalk, alloc: Allocator, raw_text: []const u8, opts: FrontendOptions) !FeatureList {
+        var scratch = types.ScratchArena(16384).init(alloc);
+        defer scratch.deinit();
 
-        var text: []u8 = try unicode.normalizeText(alloc, raw_text, opts.normalize_mode);
-        defer alloc.free(text);
-
-        if (!opts.use_vanilla) {
-            const it_text = try plus.itaiji.normalizeUnknownItaiji(alloc, text, self.dict);
-            alloc.free(text);
-            text = it_text;
-
-            const rm_text = try plus.roman_numeral.normalizeRomanNumerals(alloc, text, self.dict);
-            alloc.free(text);
-            text = rm_text;
-        }
-
-        var feat_slice: []NJDFeature = undefined;
-        var kaomoji_morphs: ?mecab.viterbi.DetailedMecabResult = null;
-        defer if (kaomoji_morphs) |*km| km.deinit(alloc);
-
-        if (has_kaomoji) {
-            kaomoji_morphs = try self.runMecabDetailed(alloc, text);
-            try plus.kaomoji.excludeKaomojiFromNumeralProcessing(
-                alloc,
-                raw_text,
-                text,
-                kaomoji_morphs.?.features,
-                kaomoji_morphs.?.morphs,
-            );
-            feat_slice = try njd.pipeline.runNjdFromMecab(alloc, kaomoji_morphs.?.features, .{
-                .restore_unknown_katakana = true,
-                .modify_numeral_reading = true,
-            });
-        } else {
-            const mecab_feats = try self.runMecab(alloc, text);
-            defer types.freeStrings(alloc, mecab_feats);
-            feat_slice = try njd.pipeline.runNjdFromMecab(alloc, mecab_feats, .{
-                .restore_unknown_katakana = !opts.use_vanilla,
-                .modify_numeral_reading = !opts.use_vanilla,
-            });
-        }
-
-        var list: std.ArrayList(NJDFeature) = .empty;
-        errdefer {
-            for (list.items) |*f| f.deinit(alloc);
-            list.deinit(alloc);
-        }
-        try list.appendSlice(alloc, feat_slice);
-        alloc.free(feat_slice);
-
-        if (has_kaomoji) {
-            try plus.kaomoji.silenceKaomoji(alloc, raw_text, text, &list, kaomoji_morphs.?.morphs);
-        }
-
-        try self.applyPostprocessing(alloc, text, &list, opts);
-        return try list.toOwnedSlice(alloc);
+        const list = try frontend.runFrontendArena(scratch.allocator(), self.dict, raw_text, opts);
+        return FeatureList.pack(alloc, list.items);
     }
 
-    pub fn applyPostprocessing(
-        self: *const OpenJTalk,
-        alloc: Allocator,
-        text: []const u8,
-        list: *std.ArrayList(NJDFeature),
-        opts: FrontendOptions,
-    ) !void {
-        const Snapshot = struct { read: []u8, pron: []u8, mora_size: i32, acc: i32, protected: bool };
-        const snaps = try alloc.alloc(Snapshot, list.items.len);
-        var snap_inited: usize = 0;
-        defer {
-            for (snaps[0..snap_inited]) |s| {
-                alloc.free(s.read);
-                alloc.free(s.pron);
-            }
-            alloc.free(snaps);
+    // --- High-level G2P, Labels & Prosody ---
+
+    /// Convert Japanese text into a joined phoneme string (default, space-separated) or katakana string (`opts.kana = true`).
+    pub fn g2p(self: *const OpenJTalk, alloc: Allocator, text: []const u8, opts: G2pOptions) ![]u8 {
+        var scratch = types.ScratchArena(16384).init(alloc);
+        defer scratch.deinit();
+        const a = scratch.allocator();
+
+        const list = try frontend.runFrontendArena(a, self.dict, text, opts.frontend);
+        if (opts.kana) {
+            return jpcommon.core.extractKana(alloc, list.items);
         }
-        for (list.items, 0..) |f, i| {
-            const rd = try alloc.dupe(u8, f.read);
-            errdefer alloc.free(rd);
-            const pr = try alloc.dupe(u8, f.pron);
-            snaps[i] = .{
-                .read = rd,
-                .pron = pr,
-                .mora_size = f.mora_size,
-                .acc = f.acc,
-                .protected = f.is_reading_protected,
-            };
-            snap_inited += 1;
-        }
-
-        if (!opts.use_vanilla) {
-            plus.accent_fix.modifyFillerAccent(list.items);
-            if (opts.predict_nani) {
-                try plus.nani_model.predictNaniReading(alloc, list.items);
-            }
-            if (opts.kanji_disambiguator) |kd| {
-                try kd.applyFn(kd.ctx, alloc, text, list);
-            }
-            try plus.accent_fix.suppressUnnaturalAuxiliaryULongVowel(alloc, list.items);
-            try plus.context_reading.modifyContextReading(alloc, list.items);
-            try plus.accent_fix.modifyOldProvinceYomi(alloc, list.items);
-            try plus.loanword.restoreLoanwordKana(alloc, list.items);
-            try plus.unknown_kanji.readUnknownKanji(alloc, list.items);
-
-            // Restore reading-protected userdic features (when length unchanged)
-            if (list.items.len == snaps.len) {
-                for (snaps, 0..) |s, i| {
-                    if (s.protected) {
-                        try NJDFeature.replaceField(alloc, &list.items[i].read, s.read);
-                        try NJDFeature.replaceField(alloc, &list.items[i].pron, s.pron);
-                        list.items[i].mora_size = s.mora_size;
-                    }
-                }
-
-                // Mark is_reading_rewritten and collect indices needing unvoiced-vowel recomputation
-                var rewritten_indices: std.ArrayList(usize) = .empty;
-                defer rewritten_indices.deinit(alloc);
-                for (list.items, snaps, 0..) |*f, s, i| {
-                    if (!std.mem.eql(u8, f.read, s.read)) {
-                        f.is_reading_rewritten = true;
-                    }
-                    if ((!std.mem.eql(u8, f.read, s.read) or !std.mem.eql(u8, f.pron, s.pron)) and !f.is_reading_protected) {
-                        try rewritten_indices.append(alloc, i);
-                    }
-                }
-
-                if (rewritten_indices.items.len > 0) {
-                    for (rewritten_indices.items) |idx| {
-                        // Strip all '’' from rewritten node
-                        var clean: std.ArrayList(u8) = .empty;
-                        defer clean.deinit(alloc);
-                        var pos: usize = 0;
-                        const pr = list.items[idx].pron;
-                        while (pos < pr.len) {
-                            if (std.mem.startsWith(u8, pr[pos..], "’")) {
-                                pos += "’".len;
-                            } else {
-                                try clean.append(alloc, pr[pos]);
-                                pos += 1;
-                            }
-                        }
-                        try NJDFeature.replaceField(alloc, &list.items[idx].pron, clean.items);
-
-                        // Strip trailing '’' from previous node
-                        if (idx > 0 and !list.items[idx - 1].is_reading_protected) {
-                            const prev_pr = list.items[idx - 1].pron;
-                            if (std.mem.endsWith(u8, prev_pr, "’")) {
-                                try NJDFeature.replaceField(alloc, &list.items[idx - 1].pron, prev_pr[0 .. prev_pr.len - "’".len]);
-                            }
-                        }
-                    }
-
-                    // Clone features, run setUnvoicedVowel, and copy back only target indices
-                    var clone_list = try alloc.alloc(NJDFeature, list.items.len);
-                    var cloned: usize = 0;
-                    defer {
-                        for (clone_list[0..cloned]) |*cf| cf.deinit(alloc);
-                        alloc.free(clone_list);
-                    }
-                    for (list.items, 0..) |f, i| {
-                        clone_list[i] = try f.clone(alloc);
-                        cloned += 1;
-                    }
-                    try njd.pipeline.setUnvoicedVowel(alloc, clone_list);
-                    for (rewritten_indices.items) |idx| {
-                        if (idx > 0 and !list.items[idx - 1].is_reading_protected) {
-                            try NJDFeature.replaceField(alloc, &list.items[idx - 1].pron, clone_list[idx - 1].pron);
-                        }
-                        if (!list.items[idx].is_reading_protected) {
-                            try NJDFeature.replaceField(alloc, &list.items[idx].pron, clone_list[idx].pron);
-                        }
-                    }
-                }
-            }
-
-            plus.accent_fix.retreatAccNuc(list.items);
-            plus.accent_fix.modifyAccAfterChaining(list.items);
-        }
-
-        // Restore protected accents (unless compounded with next noun)
-        if (list.items.len == snaps.len) {
-            for (snaps, 0..) |s, i| {
-                if (!s.protected) continue;
-                const compounded = (i + 1 < list.items.len) and
-                    list.items[i + 1].chain_flag == 1 and
-                    std.mem.eql(u8, list.items[i + 1].pos, "名詞");
-                if (!compounded) list.items[i].acc = s.acc;
-            }
-        }
-
-        if (!opts.use_vanilla) {
-            try plus.odori.processOdoriFeatures(alloc, list, self.dict);
-        }
-
-        if (opts.use_read_as_pron or opts.revert_long_vowels or opts.revert_yotsugana) {
-            try plus.pron_restore.revertPronToRead(
-                alloc,
-                list.items,
-                opts.use_read_as_pron,
-                opts.revert_long_vowels,
-                opts.revert_yotsugana,
-            );
-        }
-        if (opts.iu_pronunciation) |iu_mode| {
-            try plus.pron_restore.normalizeIu(alloc, list.items, iu_mode);
-        }
+        return jpcommon.core.extractPhonemesJoined(alloc, a, list.items, opts.separator);
     }
 
-    pub fn makeLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error![][]u8 {
+    /// Convert Japanese text directly into an owned phoneme token list (equivalent to `pyopenjtalk.g2p(text, kana=False, join=False)`).
+    pub fn g2pPhonemes(self: *const OpenJTalk, alloc: Allocator, text: []const u8, opts: FrontendOptions) !StringList {
+        var scratch = types.ScratchArena(16384).init(alloc);
+        defer scratch.deinit();
+        const a = scratch.allocator();
+
+        const list = try frontend.runFrontendArena(a, self.dict, text, opts);
+        const phs = try jpcommon.core.collectPhonemesArena(a, list.items);
+        return StringList.pack(alloc, phs);
+    }
+
+    /// Convert Japanese text into a joined katakana pronunciation string (equivalent to `pyopenjtalk.g2p(text, kana=True, join=True)`).
+    pub fn g2pKana(self: *const OpenJTalk, alloc: Allocator, text: []const u8, opts: FrontendOptions) ![]u8 {
+        var scratch = types.ScratchArena(16384).init(alloc);
+        defer scratch.deinit();
+
+        const list = try frontend.runFrontendArena(scratch.allocator(), self.dict, text, opts);
+        return jpcommon.core.extractKana(alloc, list.items);
+    }
+
+    /// Convert Japanese text into per-morpheme katakana pronunciation tokens (equivalent to `pyopenjtalk.g2p(text, kana=True, join=False)`).
+    pub fn g2pKanaTokens(self: *const OpenJTalk, alloc: Allocator, text: []const u8, opts: FrontendOptions) !StringList {
+        var scratch = types.ScratchArena(16384).init(alloc);
+        defer scratch.deinit();
+
+        const list = try frontend.runFrontendArena(scratch.allocator(), self.dict, text, opts);
+        return jpcommon.core.extractKanaTokens(alloc, list.items);
+    }
+
+    /// Extract HTS full-context labels from Japanese text.
+    pub fn extractFullcontext(self: *const OpenJTalk, alloc: Allocator, text: []const u8, opts: FrontendOptions) !StringList {
+        var scratch = types.ScratchArena(16384).init(alloc);
+        defer scratch.deinit();
+        const a = scratch.allocator();
+
+        const list = try frontend.runFrontendArena(a, self.dict, text, opts);
+        const labels = try jpcommon.core.makeLabelArena(a, list.items);
+        return StringList.pack(alloc, labels);
+    }
+
+    /// Extract prosody-annotated phoneme symbols (`^`, `[`/`]` or `H_`/`L_` or `:1`/`:0`, `#`, `_`, `$`).
+    pub fn g2pProsody(self: *const OpenJTalk, alloc: Allocator, text: []const u8, opts: ProsodyOptions) !StringList {
+        var scratch = types.ScratchArena(16384).init(alloc);
+        defer scratch.deinit();
+        const a = scratch.allocator();
+
+        const list = try frontend.runFrontendArena(a, self.dict, text, opts.frontend);
+        const labels = try jpcommon.core.makeLabelArena(a, list.items);
+        const pros = try jpcommon.prosody.formatProsodyFromLabelsArena(a, labels, opts.format);
+        return StringList.pack(alloc, pros);
+    }
+
+    // --- Stateless Transforms on Precomputed Features / Labels ---
+
+    /// Build HTS full-context labels from precomputed `NJDFeature`s.
+    pub fn makeLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error!StringList {
         return jpcommon.core.makeLabel(alloc, features);
     }
 
-    pub fn extractFullcontext(self: *const OpenJTalk, alloc: Allocator, text: []const u8, opts: FrontendOptions) ![][]u8 {
-        const feats = try self.runFrontend(alloc, text, opts);
-        defer types.freeNJDFeatures(alloc, feats);
-        return jpcommon.core.makeLabel(alloc, feats);
-    }
-
-    pub fn extractPhonemes(alloc: Allocator, features: []const NJDFeature) Allocator.Error![][]u8 {
+    /// Extract phoneme tokens (excluding leading/trailing `sil`) from precomputed `NJDFeature`s.
+    pub fn extractPhonemes(alloc: Allocator, features: []const NJDFeature) Allocator.Error!StringList {
         return jpcommon.core.extractPhonemes(alloc, features);
     }
 
+    /// Extract joined katakana pronunciation from precomputed `NJDFeature`s.
     pub fn extractKana(alloc: Allocator, features: []const NJDFeature) Allocator.Error![]u8 {
         return jpcommon.core.extractKana(alloc, features);
     }
 
-    pub fn g2p(self: *const OpenJTalk, alloc: Allocator, text: []const u8, opts: G2pOptions) ![]u8 {
-        const feats = try self.runFrontend(alloc, text, opts.frontend);
-        defer types.freeNJDFeatures(alloc, feats);
-        if (opts.kana) {
-            return jpcommon.core.extractKana(alloc, feats);
-        }
-        const phs = try jpcommon.core.extractPhonemes(alloc, feats);
-        defer types.freeStrings(alloc, phs);
-        return try std.mem.join(alloc, " ", phs);
+    /// Extract per-morpheme katakana tokens from precomputed `NJDFeature`s.
+    pub fn extractKanaTokens(alloc: Allocator, features: []const NJDFeature) Allocator.Error!StringList {
+        return jpcommon.core.extractKanaTokens(alloc, features);
     }
 
-    pub fn g2pProsody(self: *const OpenJTalk, alloc: Allocator, text: []const u8, format: ProsodyFormat, opts: FrontendOptions) ![][]u8 {
-        const labels = try self.extractFullcontext(alloc, text, opts);
-        defer types.freeStrings(alloc, labels);
+    /// Format prosody symbols directly from precomputed HTS full-context labels.
+    pub fn formatProsody(alloc: Allocator, labels: []const []const u8, format: ProsodyFormat) !StringList {
         return jpcommon.prosody.formatProsodyFromLabels(alloc, labels, format);
     }
 };
 
+// ---------------------------------------------------------------------------
+// Integration Tests
+
 test "mini_dic full pyopenjtalk-plus pipeline" {
     const alloc = std.testing.allocator;
-    var dict = try Dictionary.open(alloc, "tests/mini_dic", &.{});
+    var dict = try Dictionary.open(alloc, "tests/mini_dic", .{});
     defer dict.deinit();
 
     const engine = OpenJTalk.init(&dict);
-    const feats = try engine.runFrontend(alloc, "今日はいい天気です。", .{});
-    defer types.freeNJDFeatures(alloc, feats);
-    try std.testing.expect(feats.len > 0);
+    var feats = try engine.runFrontend(alloc, "今日はいい天気です。", .{});
+    defer feats.deinit();
+    try std.testing.expect(feats.len() > 0);
 
-    const kana = try OpenJTalk.extractKana(alloc, feats);
+    const kana = try OpenJTalk.extractKana(alloc, feats.items);
     defer alloc.free(kana);
     try std.testing.expect(kana.len > 0);
 
-    const labels = try OpenJTalk.makeLabel(alloc, feats);
-    defer types.freeStrings(alloc, labels);
-    try std.testing.expect(labels.len >= 3);
-    try std.testing.expect(std.mem.startsWith(u8, labels[0], "xx^xx-sil+"));
+    var kana_toks = try engine.g2pKanaTokens(alloc, "今日はいい天気です。", .{});
+    defer kana_toks.deinit();
+    try std.testing.expectEqual(feats.len(), kana_toks.len());
 
-    const pros = try jpcommon.prosody.formatProsodyFromLabels(alloc, labels, .default);
-    defer types.freeStrings(alloc, pros);
-    try std.testing.expect(pros.len >= 3);
-    try std.testing.expectEqualStrings("^", pros[0]);
-    try std.testing.expectEqualStrings("$", pros[pros.len - 1]);
+    const joined_kana = try kana_toks.join(alloc, "");
+    defer alloc.free(joined_kana);
+    try std.testing.expectEqualStrings(kana, joined_kana);
+
+    var ph_toks = try engine.g2pPhonemes(alloc, "今日はいい天気です。", .{});
+    defer ph_toks.deinit();
+    const ph_str = try engine.g2p(alloc, "今日はいい天気です。", .{});
+    defer alloc.free(ph_str);
+    const ph_rejoined = try ph_toks.join(alloc, " ");
+    defer alloc.free(ph_rejoined);
+    try std.testing.expectEqualStrings(ph_str, ph_rejoined);
+
+    var labels = try OpenJTalk.makeLabel(alloc, feats.items);
+    defer labels.deinit();
+    try std.testing.expect(labels.len() >= 3);
+    try std.testing.expect(std.mem.startsWith(u8, labels.items[0], "xx^xx-sil+"));
+
+    var pros = try OpenJTalk.formatProsody(alloc, labels.items, .default);
+    defer pros.deinit();
+    try std.testing.expect(pros.len() >= 3);
+    try std.testing.expectEqualStrings("^", pros.items[0]);
+    try std.testing.expectEqualStrings("$", pros.items[pros.len() - 1]);
+
+    var pros_num = try engine.g2pProsody(alloc, "今日はいい天気です。", .{ .format = .numeric });
+    defer pros_num.deinit();
+    try std.testing.expect(pros_num.len() >= 3);
+}
+
+test "empty input produces empty results without leaks" {
+    const alloc = std.testing.allocator;
+    var dict = try Dictionary.open(alloc, "tests/mini_dic", .{});
+    defer dict.deinit();
+    const engine = OpenJTalk.init(&dict);
+
+    var feats = try engine.runFrontend(alloc, "", .{});
+    defer feats.deinit();
+    try std.testing.expectEqual(@as(usize, 0), feats.len());
+
+    const g2p_out = try engine.g2p(alloc, "", .{});
+    defer alloc.free(g2p_out);
+    try std.testing.expectEqual(@as(usize, 0), g2p_out.len);
+
+    var phs = try engine.g2pPhonemes(alloc, "", .{});
+    defer phs.deinit();
+    try std.testing.expectEqual(@as(usize, 0), phs.len());
+
+    var labels = try engine.extractFullcontext(alloc, "", .{});
+    defer labels.deinit();
+    try std.testing.expectEqual(@as(usize, 0), labels.len());
+
+    var pros = try engine.g2pProsody(alloc, "", .{});
+    defer pros.deinit();
+    try std.testing.expectEqual(@as(usize, 0), pros.len());
+}
+
+test "Dictionary.openFromBuffers matches Dictionary.open" {
+    const alloc = std.testing.allocator;
+    var sys_f = try mecab.mmap_file.MmapFile.open("tests/mini_dic/sys.dic");
+    defer sys_f.close();
+    var unk_f = try mecab.mmap_file.MmapFile.open("tests/mini_dic/unk.dic");
+    defer unk_f.close();
+    var char_f = try mecab.mmap_file.MmapFile.open("tests/mini_dic/char.bin");
+    defer char_f.close();
+    var mat_f = try mecab.mmap_file.MmapFile.open("tests/mini_dic/matrix.bin");
+    defer mat_f.close();
+
+    var mem_dict = try Dictionary.openFromBuffers(alloc, .{
+        .sys_dic = sys_f.data,
+        .unk_dic = unk_f.data,
+        .char_bin = char_f.data,
+        .matrix_bin = mat_f.data,
+    });
+    defer mem_dict.deinit();
+
+    var fs_dict = try Dictionary.open(alloc, "tests/mini_dic", .{});
+    defer fs_dict.deinit();
+
+    const p_mem = try OpenJTalk.init(&mem_dict).g2p(alloc, "今日は良い天気ですね。", .{});
+    defer alloc.free(p_mem);
+    const p_fs = try OpenJTalk.init(&fs_dict).g2p(alloc, "今日は良い天気ですね。", .{});
+    defer alloc.free(p_fs);
+    try std.testing.expectEqualStrings(p_fs, p_mem);
+}
+
+test "KanjiDisambiguator hook runs cleanly in scratch arena" {
+    const alloc = std.testing.allocator;
+    var dict = try Dictionary.open(alloc, "tests/mini_dic", .{});
+    defer dict.deinit();
+    const engine = OpenJTalk.init(&dict);
+
+    const Hook = struct {
+        called: bool = false,
+        fn apply(ctx: *anyopaque, arena: Allocator, _: []const u8, features: *std.ArrayList(NJDFeature)) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.called = true;
+            for (features.items) |*f| {
+                if (std.mem.eql(u8, f.string, "今日")) {
+                    try NJDFeature.replaceField(arena, &f.read, "コンニチ");
+                    try NJDFeature.replaceField(arena, &f.pron, "コンニチ");
+                    f.mora_size = 4;
+                }
+            }
+        }
+    };
+
+    var hook = Hook{};
+    var feats = try engine.runFrontend(alloc, "今日は良い天気です。", .{
+        .kanji_disambiguator = .{ .ctx = &hook, .applyFn = Hook.apply },
+    });
+    defer feats.deinit();
+    try std.testing.expect(hook.called);
+    try std.testing.expectEqualStrings("コンニチ", feats.items[0].read);
+    try std.testing.expect(feats.items[0].is_reading_rewritten);
 }
 
 comptime {
@@ -360,6 +395,7 @@ comptime {
         _ = types;
         _ = unicode;
         _ = text2mecab;
+        _ = frontend;
         _ = mecab.symbols;
         _ = mecab.viterbi;
         _ = njd.node;

@@ -83,36 +83,45 @@ fn isDigitChar(cp: u21) bool {
     return (cp >= '0' and cp <= '9') or (cp >= 0xFF10 and cp <= 0xFF19);
 }
 
-pub fn normalizeRomanNumerals(alloc: Allocator, text: []const u8, dict: ?*const viterbi.Dictionary) ![]u8 {
-    var has_roman = false;
+fn hasAnyRomanNumeral(text: []const u8) bool {
+    // U+2160..U+217F in UTF-8 is always 3 bytes: 0xE2 0x85 0xA0..0xBF
+    if (text.len < 3) return false;
+    var i: usize = 0;
+    while (i + 2 < text.len) : (i += 1) {
+        if (text[i] == 0xE2 and text[i + 1] == 0x85 and text[i + 2] >= 0xA0 and text[i + 2] <= 0xBF) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Arena-backed `normalize_roman_numerals`: returns `text` directly (zero allocations)
+/// when no Unicode Roman numeral (U+2160..U+217F) appears in `text`.
+pub fn normalizeRomanNumeralsArena(arena: Allocator, text: []const u8, dict: ?*const viterbi.Dictionary) ![]const u8 {
+    if (!hasAnyRomanNumeral(text)) return text;
+
     var cps: std.ArrayList(u21) = .empty;
-    defer cps.deinit(alloc);
     {
         var pos: usize = 0;
         while (pos < text.len) {
             const n = std.unicode.utf8ByteSequenceLength(text[pos]) catch 1;
             const end = @min(pos + n, text.len);
             const cp = std.unicode.utf8Decode(text[pos..end]) catch 0xFFFD;
-            try cps.append(alloc, cp);
-            if (!has_roman and romanValue(cp) != null) has_roman = true;
+            try cps.append(arena, cp);
             pos = end;
         }
     }
-    if (!has_roman) return try alloc.dupe(u8, text);
 
-    const kept_indices = try alloc.alloc(bool, cps.items.len);
-    defer alloc.free(kept_indices);
+    const kept_indices = try arena.alloc(bool, cps.items.len);
     @memset(kept_indices, false);
     var kept_chars: [32]bool = @splat(false);
 
     if (dict) |d| {
         if (d.user_dics.len > 0) {
-            var res = try viterbi.runMecabDetailed(alloc, d, text);
-            defer res.deinit(alloc);
+            const res = try viterbi.runMecabDetailedArena(arena, d, text);
             const user_count = d.user_dics.len;
 
-            if (try itaiji.mecabIndexByOriginalIndex(alloc, text)) |mecab_indices| {
-                defer alloc.free(mecab_indices);
+            if (try itaiji.mecabIndexByOriginalIndex(arena, text)) |mecab_indices| {
                 for (res.morphs) |m| {
                     if (!m.is_unknown and m.dictionary_index >= 1 and m.dictionary_index <= user_count) {
                         for (cps.items, 0..) |cp, i| {
@@ -141,7 +150,6 @@ pub fn normalizeRomanNumerals(alloc: Allocator, text: []const u8, dict: ?*const 
     }
 
     var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(alloc);
     var enc: [4]u8 = undefined;
     var num_buf: [16]u8 = undefined;
 
@@ -154,7 +162,7 @@ pub fn normalizeRomanNumerals(alloc: Allocator, text: []const u8, dict: ?*const 
                 i += 1;
                 continue;
             };
-            try out.appendSlice(alloc, enc[0..len]);
+            try out.appendSlice(arena, enc[0..len]);
             i += 1;
             continue;
         }
@@ -169,18 +177,25 @@ pub fn normalizeRomanNumerals(alloc: Allocator, text: []const u8, dict: ?*const 
             for (str_val) |ch| {
                 const fw: u21 = 0xFF10 + @as(u21, ch - '0');
                 const len = std.unicode.utf8Encode(fw, &enc) catch unreachable;
-                try out.appendSlice(alloc, enc[0..len]);
+                try out.appendSlice(arena, enc[0..len]);
             }
         } else {
             for (cps.items[i..end]) |rcp| {
                 const len = std.unicode.utf8Encode(rcp, &enc) catch continue;
-                try out.appendSlice(alloc, enc[0..len]);
+                try out.appendSlice(arena, enc[0..len]);
             }
         }
         i = end;
     }
 
-    return try out.toOwnedSlice(alloc);
+    return out.items;
+}
+
+pub fn normalizeRomanNumerals(alloc: Allocator, text: []const u8, dict: ?*const viterbi.Dictionary) ![]u8 {
+    var scratch = @import("../types.zig").ScratchArena(4096).init(alloc);
+    defer scratch.deinit();
+    const res = try normalizeRomanNumeralsArena(scratch.allocator(), text, dict);
+    return alloc.dupe(u8, res);
 }
 
 fn isReplaceable(cp: u21, i: usize, kept_indices: []const bool, kept_chars: *const [32]bool) bool {

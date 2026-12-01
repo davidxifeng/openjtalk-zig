@@ -184,6 +184,12 @@ pub fn removeChar(alloc: Allocator, s: []const u8, needle: []const u8) Allocator
     return out.toOwnedSlice(alloc);
 }
 
+/// Arena-backed Japanese-focused NFC/NFKC normalization: returns `text` directly (zero alloc) when `mode == .none`.
+pub fn normalizeTextArena(arena: Allocator, text: []const u8, mode: types.NormalizeMode) Allocator.Error![]const u8 {
+    if (mode == .none) return text;
+    return normalizeText(arena, text, mode);
+}
+
 /// Japanese-focused NFC/NFKC normalization covering combining kana voicing marks (U+3099/U+309A),
 /// fullwidth ASCII/space, halfwidth katakana + dakuten/handakuten, and common compatibility characters.
 pub fn normalizeText(alloc: Allocator, text: []const u8, mode: types.NormalizeMode) Allocator.Error![]u8 {

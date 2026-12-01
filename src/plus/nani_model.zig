@@ -2,7 +2,6 @@
 //! Bit-exact port of `pyopenjtalk/yomi_model/nani_predict.py` + `predict_nani_reading` in `utils.py`.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const types = @import("../types.zig");
 
 const NJDFeature = types.NJDFeature;
@@ -58,6 +57,7 @@ pub fn predictRaw(next_feature: ?*const NJDFeature) u1 {
             const cat = data[cat_pool_off + s_off .. cat_pool_off + s_off + s_len];
             if (std.mem.eql(u8, val, cat)) {
                 feats[@as(usize, feat_base) + k] = true;
+                break;
             }
         }
         entry_idx += count;
@@ -96,7 +96,7 @@ fn isHighConfidenceNaniContext(next_feature: ?*const NJDFeature) bool {
 }
 
 /// Exact port of `predict_nani_reading` in `pyopenjtalk/utils.py`.
-pub fn predictNaniReading(alloc: Allocator, features: []NJDFeature) Allocator.Error!void {
+pub fn predictNaniReading(features: []NJDFeature) void {
     for (features, 0..) |*f, idx| {
         if (!std.mem.eql(u8, f.orig, "何")) continue;
         const next_f: ?*const NJDFeature = if (idx + 1 < features.len) &features[idx + 1] else null;
@@ -122,28 +122,22 @@ pub fn predictNaniReading(alloc: Allocator, features: []NJDFeature) Allocator.Er
             predictRaw(next_f);
 
         const yomi: []const u8 = if (is_read_nan == 1) "ナン" else "ナニ";
-        try NJDFeature.replaceField(alloc, &f.pron, yomi);
-        try NJDFeature.replaceField(alloc, &f.read, yomi);
+        f.pron = yomi;
+        f.read = yomi;
     }
 }
 
 test "nani RF predictor sanity" {
-    const alloc = std.testing.allocator;
     // Construct a mock next feature for "です" (助動詞,*,*,デス,特殊・デス,基本形) -> should predict ナン (1)
-    var nf = NJDFeature{
-        .string = try alloc.dupe(u8, "です"),
-        .pos = try alloc.dupe(u8, "助動詞"),
-        .pos_group1 = try alloc.dupe(u8, "*"),
-        .pos_group2 = try alloc.dupe(u8, "*"),
-        .pos_group3 = try alloc.dupe(u8, "*"),
-        .ctype = try alloc.dupe(u8, "特殊・デス"),
-        .cform = try alloc.dupe(u8, "基本形"),
-        .orig = try alloc.dupe(u8, "です"),
-        .read = try alloc.dupe(u8, "デス"),
-        .pron = try alloc.dupe(u8, "デス"),
-        .chain_rule = try alloc.dupe(u8, "*"),
+    const nf = NJDFeature{
+        .string = "です",
+        .pos = "助動詞",
+        .ctype = "特殊・デス",
+        .cform = "基本形",
+        .orig = "です",
+        .read = "デス",
+        .pron = "デス",
     };
-    defer nf.deinit(alloc);
     try std.testing.expectEqual(@as(u1, 1), predictRaw(&nf));
     try std.testing.expectEqual(@as(u1, 0), predictRaw(null));
 }

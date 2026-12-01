@@ -419,25 +419,47 @@ const pron_list = [_]PronEntry{
     .{ .from = "ー", .to = "ー", .mora = 1 },
 };
 
-fn matchPrefixPron(s: []const u8) ?PronEntry {
+const pron_map = blk: {
+    @setEvalBranchQuota(2_000_000);
+    var kvs: [pron_list.len]struct { []const u8, PronEntry } = undefined;
+    var count: usize = 0;
+    // Preserve first-match semantics if any duplicate keys exist in upstream rule table.
     for (pron_list) |e| {
-        if (std.mem.startsWith(u8, s, e.from)) return e;
+        std.debug.assert(e.from.len == 3 or e.from.len == 6);
+        var dup = false;
+        for (kvs[0..count]) |existing| {
+            if (std.mem.eql(u8, existing[0], e.from)) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            kvs[count] = .{ e.from, e };
+            count += 1;
+        }
+    }
+    break :blk std.StaticStringMap(PronEntry).initComptime(kvs[0..count]);
+};
+
+fn matchPrefixPron(s: []const u8) ?PronEntry {
+    if (s.len >= 6) {
+        if (pron_map.get(s[0..6])) |e| return e;
+    }
+    if (s.len >= 3) {
+        if (pron_map.get(s[0..3])) |e| return e;
     }
     return null;
 }
 
 fn isExactPronKey(s: []const u8) bool {
-    for (pron_list) |e| {
-        if (std.mem.eql(u8, s, e.from)) return true;
-    }
-    return false;
+    return (s.len == 3 or s.len == 6) and pron_map.has(s);
 }
 
 pub fn setPronunciation(alloc: Allocator, list: *std.ArrayList(NJDFeature)) Allocator.Error!void {
     for (list.items) |*node| {
         if (node.mora_size == 0) {
-            try NJDFeature.replaceField(alloc, &node.read, "*");
-            try NJDFeature.replaceField(alloc, &node.pron, "*");
+            node.read = "*";
+            node.pron = "*";
 
             const str = node.string;
             var pos: usize = 0;
@@ -453,35 +475,35 @@ pub fn setPronunciation(alloc: Allocator, list: *std.ArrayList(NJDFeature)) Allo
             }
 
             if (node.mora_size != 0) {
-                try NJDFeature.replaceField(alloc, &node.pos, "フィラー");
-                try NJDFeature.replaceField(alloc, &node.pos_group1, "*");
-                try NJDFeature.replaceField(alloc, &node.pos_group2, "*");
-                try NJDFeature.replaceField(alloc, &node.pos_group3, "*");
+                node.pos = "フィラー";
+                node.pos_group1 = "*";
+                node.pos_group2 = "*";
+                node.pos_group3 = "*";
             }
             if (std.mem.eql(u8, node.orig, "*")) {
-                try NJDFeature.replaceField(alloc, &node.orig, node.string);
+                node.orig = node.string;
             }
 
             if (std.mem.eql(u8, node.pron, "*")) {
                 if (std.mem.eql(u8, node.string, "？") or std.mem.eql(u8, node.string, "！")) {
-                    try NJDFeature.replaceField(alloc, &node.read, node.string);
-                    try NJDFeature.replaceField(alloc, &node.pron, node.string);
+                    node.read = node.string;
+                    node.pron = node.string;
                 }
             }
 
             if (std.mem.eql(u8, node.pron, "*")) {
-                try NJDFeature.replaceField(alloc, &node.read, "、");
-                try NJDFeature.replaceField(alloc, &node.pron, "、");
-                try NJDFeature.replaceField(alloc, &node.pos, "記号");
-                try NJDFeature.replaceField(alloc, &node.pos_group1, "読点");
-                try NJDFeature.replaceField(alloc, &node.pos_group2, "*");
-                try NJDFeature.replaceField(alloc, &node.pos_group3, "*");
-                try NJDFeature.replaceField(alloc, &node.ctype, "*");
-                try NJDFeature.replaceField(alloc, &node.cform, "*");
+                node.read = "、";
+                node.pron = "、";
+                node.pos = "記号";
+                node.pos_group1 = "読点";
+                node.pos_group2 = "*";
+                node.pos_group3 = "*";
+                node.ctype = "*";
+                node.cform = "*";
             }
         }
     }
-    node_mod.removeSilentNodes(alloc, list);
+    node_mod.removeSilentNodes(list);
 
     // Chain consecutive single-entry kana filler sequence
     var head_idx: ?usize = null;
@@ -495,7 +517,7 @@ pub fn setPronunciation(alloc: Allocator, list: *std.ArrayList(NJDFeature)) Allo
                     try node_mod.appendField(alloc, &head.read, node.read);
                     try node_mod.appendField(alloc, &head.pron, node.pron);
                     head.mora_size += node.mora_size;
-                    try NJDFeature.replaceField(alloc, &node.pron, "*");
+                    node.pron = "*";
                 } else {
                     head_idx = i;
                 }
@@ -506,7 +528,7 @@ pub fn setPronunciation(alloc: Allocator, list: *std.ArrayList(NJDFeature)) Allo
             head_idx = null;
         }
     }
-    node_mod.removeSilentNodes(alloc, list);
+    node_mod.removeSilentNodes(list);
 
     if (list.items.len < 2) return;
     for (0..list.items.len - 1) |i| {
@@ -517,16 +539,16 @@ pub fn setPronunciation(alloc: Allocator, list: *std.ArrayList(NJDFeature)) Allo
             (std.mem.eql(u8, node.pos, "動詞") or std.mem.eql(u8, node.pos, "助動詞")) and
             node.mora_size > 0)
         {
-            try NJDFeature.replaceField(alloc, &next.pron, "ー");
+            next.pron = "ー";
         }
 
         if (std.mem.eql(u8, node.pos, "助動詞") and
             (std.mem.eql(u8, next.string, "？") or std.mem.eql(u8, next.string, "！")))
         {
             if (std.mem.eql(u8, node.string, "です")) {
-                try NJDFeature.replaceField(alloc, &node.pron, "デス");
+                node.pron = "デス";
             } else if (std.mem.eql(u8, node.string, "ます")) {
-                try NJDFeature.replaceField(alloc, &node.pron, "マス");
+                node.pron = "マス";
             }
         }
     }

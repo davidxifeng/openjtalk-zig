@@ -143,38 +143,48 @@ fn isResolvedReplacement(
     return true;
 }
 
-/// Exact port of `normalize_unknown_itaiji`.
-pub fn normalizeUnknownItaiji(alloc: Allocator, text: []const u8, dict: *const viterbi.Dictionary) ![]u8 {
-    // Fast path: check if any codepoint is in itaiji table
-    var has_variant = false;
+fn hasAnyVariant(text: []const u8) bool {
+    var pos: usize = 0;
+    while (pos < text.len) {
+        const b0 = text[pos];
+        if (b0 < 0x80) {
+            pos += 1;
+            continue;
+        }
+        const n = std.unicode.utf8ByteSequenceLength(b0) catch 1;
+        const end = @min(pos + n, text.len);
+        const cp = std.unicode.utf8Decode(text[pos..end]) catch 0xFFFD;
+        if (lookupVariant(cp) != null) return true;
+        pos = end;
+    }
+    return false;
+}
+
+/// Arena-backed `normalize_unknown_itaiji`: returns `text` directly (zero allocations)
+/// when no variant kanji appears or no replacement resolves.
+pub fn normalizeUnknownItaijiArena(arena: Allocator, text: []const u8, dict: *const viterbi.Dictionary) ![]const u8 {
+    if (!hasAnyVariant(text)) return text;
+
     var cps: std.ArrayList(u21) = .empty;
-    defer cps.deinit(alloc);
     {
         var pos: usize = 0;
         while (pos < text.len) {
             const n = std.unicode.utf8ByteSequenceLength(text[pos]) catch 1;
             const end = @min(pos + n, text.len);
             const cp = std.unicode.utf8Decode(text[pos..end]) catch 0xFFFD;
-            try cps.append(alloc, cp);
-            if (!has_variant and lookupVariant(cp) != null) has_variant = true;
+            try cps.append(arena, cp);
             pos = end;
         }
     }
-    if (!has_variant) return try alloc.dupe(u8, text);
 
-    var orig_res = try viterbi.runMecabDetailed(alloc, dict, text);
-    defer orig_res.deinit(alloc);
+    const orig_res = try viterbi.runMecabDetailedArena(arena, dict, text);
+    const mecab_indices = (try mecabIndexByOriginalIndex(arena, text)) orelse return text;
 
-    const mecab_indices = (try mecabIndexByOriginalIndex(alloc, text)) orelse return try alloc.dupe(u8, text);
-    defer alloc.free(mecab_indices);
-
-    // Find max mecab index to build a dense bitset of unknown mecab indices
     var max_mi: usize = 0;
     for (orig_res.morphs) |m| {
         if (m.char_span.end > max_mi) max_mi = m.char_span.end;
     }
-    const unk_flags = try alloc.alloc(bool, max_mi + 1);
-    defer alloc.free(unk_flags);
+    const unk_flags = try arena.alloc(bool, max_mi + 1);
     @memset(unk_flags, false);
     for (orig_res.morphs) |m| {
         if (m.is_unknown) {
@@ -184,8 +194,7 @@ pub fn normalizeUnknownItaiji(alloc: Allocator, text: []const u8, dict: *const v
         }
     }
 
-    var replacements = try alloc.alloc(?u21, cps.items.len);
-    defer alloc.free(replacements);
+    const replacements = try arena.alloc(?u21, cps.items.len);
     var rep_count: usize = 0;
     for (cps.items, 0..) |cp, i| {
         const mi = mecab_indices[i];
@@ -202,20 +211,17 @@ pub fn normalizeUnknownItaiji(alloc: Allocator, text: []const u8, dict: *const v
     for (0..2) |_| {
         if (rep_count == 0) break;
         var cand_buf: std.ArrayList(u8) = .empty;
-        defer cand_buf.deinit(alloc);
         var enc: [4]u8 = undefined;
         for (cps.items, 0..) |cp, i| {
             const c = replacements[i] orelse cp;
             const len = std.unicode.utf8Encode(c, &enc) catch continue;
-            try cand_buf.appendSlice(alloc, enc[0..len]);
+            try cand_buf.appendSlice(arena, enc[0..len]);
         }
 
-        const cand_indices = (try mecabIndexByOriginalIndex(alloc, cand_buf.items)) orelse break;
-        defer alloc.free(cand_indices);
+        const cand_indices = (try mecabIndexByOriginalIndex(arena, cand_buf.items)) orelse break;
         if (!std.mem.eql(usize, cand_indices, mecab_indices)) break;
 
-        var cand_res = try viterbi.runMecabDetailed(alloc, dict, cand_buf.items);
-        defer cand_res.deinit(alloc);
+        const cand_res = try viterbi.runMecabDetailedArena(arena, dict, cand_buf.items);
 
         var retained_count: usize = 0;
         for (0..cps.items.len) |i| {
@@ -228,12 +234,20 @@ pub fn normalizeUnknownItaiji(alloc: Allocator, text: []const u8, dict: *const v
             }
         }
         if (retained_count == rep_count) {
-            return try cand_buf.toOwnedSlice(alloc);
+            return cand_buf.items;
         }
         rep_count = retained_count;
     }
 
-    return try alloc.dupe(u8, text);
+    return text;
+}
+
+/// Exact port of `normalize_unknown_itaiji` returning an owned copy.
+pub fn normalizeUnknownItaiji(alloc: Allocator, text: []const u8, dict: *const viterbi.Dictionary) ![]u8 {
+    var scratch = types.ScratchArena(4096).init(alloc);
+    defer scratch.deinit();
+    const res = try normalizeUnknownItaijiArena(scratch.allocator(), text, dict);
+    return alloc.dupe(u8, res);
 }
 
 test "itaiji lookup" {

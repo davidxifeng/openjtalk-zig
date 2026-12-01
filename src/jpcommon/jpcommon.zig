@@ -457,7 +457,92 @@ pub const jpcommon_mora_list = [_]MoraEntry{
     .{ .mora = "ァ", .p1 = "a", .p2 = null },
 };
 
+fn initPairMap(comptime list: []const Pair) std.StaticStringMap([]const u8) {
+    @setEvalBranchQuota(50_000);
+    var kvs: [list.len]struct { []const u8, []const u8 } = undefined;
+    var count: usize = 0;
+    for (list) |p| {
+        var dup = false;
+        for (kvs[0..count]) |existing| {
+            if (std.mem.eql(u8, existing[0], p.from)) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            kvs[count] = .{ p.from, p.to };
+            count += 1;
+        }
+    }
+    return std.StaticStringMap([]const u8).initComptime(kvs[0..count]);
+}
+
+const njd2jpcommon_cform_map = initPairMap(&njd2jpcommon_cform_list);
+const njd2jpcommon_ctype_map = initPairMap(&njd2jpcommon_ctype_list);
+const jpcommon_pos_map = initPairMap(&jpcommon_pos_list);
+const jpcommon_cform_map = initPairMap(&jpcommon_cform_list);
+const jpcommon_ctype_map = initPairMap(&jpcommon_ctype_list);
+
+const jpcommon_mora_map = blk: {
+    @setEvalBranchQuota(150_000);
+    var kvs: [jpcommon_mora_list.len]struct { []const u8, MoraEntry } = undefined;
+    var count: usize = 0;
+    for (jpcommon_mora_list) |e| {
+        std.debug.assert(e.mora.len == 3 or e.mora.len == 6);
+        var dup = false;
+        for (kvs[0..count]) |existing| {
+            if (std.mem.eql(u8, existing[0], e.mora)) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            kvs[count] = .{ e.mora, e };
+            count += 1;
+        }
+    }
+    break :blk std.StaticStringMap(MoraEntry).initComptime(kvs[0..count]);
+};
+
+inline fn matchMoraEntry(pron: []const u8) ?MoraEntry {
+    if (pron.len >= 6) {
+        if (jpcommon_mora_map.get(pron[0..6])) |e| return e;
+    }
+    if (pron.len >= 3) {
+        if (jpcommon_mora_map.get(pron[0..3])) |e| return e;
+    }
+    return null;
+}
+
+const njd2jpcommon_pos_map = blk: {
+    @setEvalBranchQuota(200_000);
+    var kvs: [njd2jpcommon_pos_list.len]struct { []const u8, []const u8 } = undefined;
+    for (njd2jpcommon_pos_list, 0..) |r, i| {
+        kvs[i] = .{ r.pos ++ "\x00" ++ r.pg1 ++ "\x00" ++ r.pg2 ++ "\x00" ++ r.pg3, r.out };
+    }
+    break :blk std.StaticStringMap([]const u8).initComptime(&kvs);
+};
+
 fn convertPos(pos: []const u8, pg1: []const u8, pg2: []const u8, pg3: []const u8) []const u8 {
+    var key_buf: [160]u8 = undefined;
+    const total = pos.len + 1 + pg1.len + 1 + pg2.len + 1 + pg3.len;
+    if (total <= key_buf.len) {
+        var off: usize = 0;
+        @memcpy(key_buf[off..][0..pos.len], pos);
+        off += pos.len;
+        key_buf[off] = 0;
+        off += 1;
+        @memcpy(key_buf[off..][0..pg1.len], pg1);
+        off += pg1.len;
+        key_buf[off] = 0;
+        off += 1;
+        @memcpy(key_buf[off..][0..pg2.len], pg2);
+        off += pg2.len;
+        key_buf[off] = 0;
+        off += 1;
+        @memcpy(key_buf[off..][0..pg3.len], pg3);
+        return njd2jpcommon_pos_map.get(key_buf[0..total]) orelse njd2jpcommon_pos_list[0].out;
+    }
     for (njd2jpcommon_pos_list) |rule| {
         if (std.mem.eql(u8, rule.pos, pos) and std.mem.eql(u8, rule.pg1, pg1) and
             std.mem.eql(u8, rule.pg2, pg2) and std.mem.eql(u8, rule.pg3, pg3))
@@ -468,23 +553,25 @@ fn convertPos(pos: []const u8, pg1: []const u8, pg2: []const u8, pg3: []const u8
     return njd2jpcommon_pos_list[0].out;
 }
 
-fn convertPair(list: []const Pair, key: []const u8) []const u8 {
-    for (list) |p| {
-        if (std.mem.eql(u8, p.from, key)) return p.to;
-    }
-    return list[0].to;
+inline fn lookupPair(comptime map: std.StaticStringMap([]const u8), fallback: []const u8, key: []const u8) []const u8 {
+    return map.get(key) orelse fallback;
 }
 
-fn unvoicePhoneme(p: []const u8) []const u8 {
-    if (std.mem.eql(u8, p, "a")) return "A";
-    if (std.mem.eql(u8, p, "i")) return "I";
-    if (std.mem.eql(u8, p, "u")) return "U";
-    if (std.mem.eql(u8, p, "e")) return "E";
-    if (std.mem.eql(u8, p, "o")) return "O";
+inline fn unvoicePhoneme(p: []const u8) []const u8 {
+    if (p.len == 1) {
+        return switch (p[0]) {
+            'a' => "A",
+            'i' => "I",
+            'u' => "U",
+            'e' => "E",
+            'o' => "O",
+            else => p,
+        };
+    }
     return p;
 }
 
-fn limit(v: i32, lo: i32, hi: i32) i32 {
+inline fn limit(v: i32, lo: i32, hi: i32) i32 {
     if (v <= lo) return lo;
     if (v >= hi) return hi;
     return v;
@@ -504,6 +591,9 @@ const Mora = struct {
     prev: ?*Mora = null,
     next: ?*Mora = null,
     up: *Word,
+    idx_in_ap: i32 = 0,
+    idx_in_bg: i32 = 0,
+    idx_in_utt: i32 = 0,
 };
 
 const Word = struct {
@@ -526,6 +616,9 @@ const AccentPhrase = struct {
     prev: ?*AccentPhrase = null,
     next: ?*AccentPhrase = null,
     up: *BreathGroup,
+    mora_count: i32 = 0,
+    idx_in_bg: i32 = 0,
+    idx_in_utt: i32 = 0,
 };
 
 const BreathGroup = struct {
@@ -533,10 +626,13 @@ const BreathGroup = struct {
     tail: *AccentPhrase,
     prev: ?*BreathGroup = null,
     next: ?*BreathGroup = null,
+    ap_count: i32 = 0,
+    mora_count: i32 = 0,
+    idx_in_utt: i32 = 0,
 };
 
 const LabelBuilder = struct {
-    arena: std.heap.ArenaAllocator,
+    arena: Allocator,
     short_pause_flag: bool = false,
     breath_head: ?*BreathGroup = null,
     breath_tail: ?*BreathGroup = null,
@@ -548,23 +644,24 @@ const LabelBuilder = struct {
     mora_tail: ?*Mora = null,
     phoneme_head: ?*Phoneme = null,
     phoneme_tail: ?*Phoneme = null,
+    total_bg: i32 = 0,
+    total_ap: i32 = 0,
+    total_mora: i32 = 0,
+    total_phonemes: usize = 0,
 
-    fn init(child_alloc: Allocator) LabelBuilder {
-        return .{ .arena = std.heap.ArenaAllocator.init(child_alloc) };
-    }
-
-    fn deinit(self: *LabelBuilder) void {
-        self.arena.deinit();
+    fn init(arena: Allocator) LabelBuilder {
+        return .{ .arena = arena };
     }
 
     fn insertPause(self: *LabelBuilder) Allocator.Error!void {
         if (!self.short_pause_flag) return;
         if (self.phoneme_tail) |pt| {
             if (std.mem.eql(u8, pt.phoneme, PHONEME_SHORT_PAUSE)) return;
-            const p = try self.arena.allocator().create(Phoneme);
+            const p = try self.arena.create(Phoneme);
             p.* = .{ .phoneme = PHONEME_SHORT_PAUSE, .prev = pt, .next = null, .up = null };
             pt.next = p;
             self.phoneme_tail = p;
+            self.total_phonemes += 1;
         }
         self.short_pause_flag = false;
     }
@@ -578,7 +675,7 @@ const LabelBuilder = struct {
         acc: i32,
         chain_flag: i32,
     ) Allocator.Error!void {
-        const a = self.arena.allocator();
+        const a = self.arena;
 
         if (std.mem.eql(u8, pron_in, MORA_SHORT_PAUSE)) {
             self.short_pause_flag = true;
@@ -609,9 +706,9 @@ const LabelBuilder = struct {
             return;
         }
 
-        const pos_id = convertPair(&jpcommon_pos_list, pos_in);
-        const ctype_id = convertPair(&jpcommon_ctype_list, ctype_in);
-        const cform_id = convertPair(&jpcommon_cform_list, cform_in);
+        const pos_id = lookupPair(jpcommon_pos_map, jpcommon_pos_list[0].to, pos_in);
+        const ctype_id = lookupPair(jpcommon_ctype_map, jpcommon_ctype_list[0].to, ctype_in);
+        const cform_id = lookupPair(jpcommon_cform_map, jpcommon_cform_list[0].to, cform_in);
 
         var is_first_word = true;
         var pron = pron_in;
@@ -630,6 +727,7 @@ const LabelBuilder = struct {
                     self.phoneme_tail = p;
                     self.mora_tail = m;
                     self.word_tail.?.tail = m;
+                    self.total_phonemes += 1;
                 }
                 pron = pron[MORA_LONG_VOWEL.len..];
             } else if (std.mem.startsWith(u8, pron, MORA_UNVOICE)) {
@@ -638,14 +736,7 @@ const LabelBuilder = struct {
                 }
                 pron = pron[MORA_UNVOICE.len..];
             } else {
-                var matched: ?MoraEntry = null;
-                for (jpcommon_mora_list) |entry| {
-                    if (std.mem.startsWith(u8, pron, entry.mora)) {
-                        matched = entry;
-                        break;
-                    }
-                }
-                const entry = matched orelse break;
+                const entry = matchMoraEntry(pron) orelse break;
 
                 if (self.phoneme_tail == null) {
                     try self.insertPause();
@@ -661,6 +752,7 @@ const LabelBuilder = struct {
                     self.mora_tail = m;
                     self.word_head = w;
                     self.word_tail = w;
+                    self.total_phonemes += 1;
                     is_first_word = false;
                 } else if (is_first_word) {
                     try self.insertPause();
@@ -679,6 +771,7 @@ const LabelBuilder = struct {
                     self.phoneme_tail = p;
                     self.mora_tail = m;
                     self.word_tail = w;
+                    self.total_phonemes += 1;
                     is_first_word = false;
                 } else {
                     try self.insertPause();
@@ -693,6 +786,7 @@ const LabelBuilder = struct {
                     self.phoneme_tail = p;
                     self.mora_tail = m;
                     self.word_tail.?.tail = m;
+                    self.total_phonemes += 1;
                 }
 
                 if (entry.p2) |p2| {
@@ -703,6 +797,7 @@ const LabelBuilder = struct {
                     pt.next = p;
                     self.phoneme_tail = p;
                     self.mora_tail.?.tail = p;
+                    self.total_phonemes += 1;
                 }
 
                 pron = pron[entry.mora.len..];
@@ -760,142 +855,81 @@ const LabelBuilder = struct {
             self.breath_tail = bg;
         }
     }
+
+    /// Precompute all 1-based hierarchical indices and counts in a single O(N) pass,
+    /// eliminating O(N^2) linked-list walks during HTS label formatting.
+    fn finalizeCounts(self: *LabelBuilder) void {
+        var bg_idx: i32 = 0;
+        var ap_utt_idx: i32 = 0;
+        var mora_utt_idx: i32 = 0;
+
+        var bg_cur = self.breath_head;
+        while (bg_cur) |bg| : (bg_cur = bg.next) {
+            bg_idx += 1;
+            bg.idx_in_utt = bg_idx;
+
+            var ap_in_bg: i32 = 0;
+            var mora_in_bg: i32 = 0;
+
+            var ap_cur: ?*AccentPhrase = bg.head;
+            while (ap_cur) |ap| {
+                ap_in_bg += 1;
+                ap_utt_idx += 1;
+                ap.idx_in_bg = ap_in_bg;
+                ap.idx_in_utt = ap_utt_idx;
+
+                var mora_in_ap: i32 = 0;
+                var m_cur: ?*Mora = ap.head.head;
+                const m_end = ap.tail.tail;
+                while (m_cur) |m| {
+                    mora_in_ap += 1;
+                    mora_in_bg += 1;
+                    mora_utt_idx += 1;
+                    m.idx_in_ap = mora_in_ap;
+                    m.idx_in_bg = mora_in_bg;
+                    m.idx_in_utt = mora_utt_idx;
+                    if (m == m_end) break;
+                    m_cur = m.next;
+                }
+                ap.mora_count = mora_in_ap;
+
+                if (ap == bg.tail) break;
+                ap_cur = ap.next;
+            }
+            bg.ap_count = ap_in_bg;
+            bg.mora_count = mora_in_bg;
+        }
+
+        self.total_bg = bg_idx;
+        self.total_ap = ap_utt_idx;
+        self.total_mora = mora_utt_idx;
+    }
 };
 
-fn indexMoraInAP(m: *const Mora) i32 {
-    var i: i32 = 0;
-    var cur: ?*const Mora = m.up.up.?.head.head;
-    while (cur) |x| : (cur = x.next) {
-        i += 1;
-        if (x == m) break;
-    }
-    return i;
-}
-
-fn countMoraInAP(m: *const Mora) i32 {
-    var i: i32 = 0;
-    const end = m.up.up.?.tail.tail;
-    var cur: ?*const Mora = m.up.up.?.head.head;
-    while (cur) |x| : (cur = x.next) {
-        i += 1;
-        if (x == end) break;
-    }
-    return i;
-}
-
-fn indexAPInBG(a: *const AccentPhrase) i32 {
-    var i: i32 = 0;
-    var cur: ?*const AccentPhrase = a.up.head;
-    while (cur) |x| : (cur = x.next) {
-        i += 1;
-        if (x == a) break;
-    }
-    return i;
-}
-
-fn countAPInBG(a: *const AccentPhrase) i32 {
-    var i: i32 = 0;
-    const end = a.up.tail;
-    var cur: ?*const AccentPhrase = a.up.head;
-    while (cur) |x| : (cur = x.next) {
-        i += 1;
-        if (x == end) break;
-    }
-    return i;
-}
-
-fn indexMoraInBG(m: *const Mora) i32 {
-    var i: i32 = 0;
-    var cur: ?*const Mora = m.up.up.?.up.head.head.head;
-    while (cur) |x| : (cur = x.next) {
-        i += 1;
-        if (x == m) break;
-    }
-    return i;
-}
-
-fn countMoraInBG(m: *const Mora) i32 {
-    var i: i32 = 0;
-    const end = m.up.up.?.up.tail.tail.tail;
-    var cur: ?*const Mora = m.up.up.?.up.head.head.head;
-    while (cur) |x| : (cur = x.next) {
-        i += 1;
-        if (x == end) break;
-    }
-    return i;
-}
-
-fn indexBGInUtt(b: *const BreathGroup) i32 {
-    var i: i32 = 0;
-    var cur: ?*const BreathGroup = b;
-    while (cur) |x| : (cur = x.prev) i += 1;
-    return i;
-}
-
-fn countBGInUtt(b: *const BreathGroup) i32 {
-    var i: i32 = 0;
-    var cur = b.next;
-    while (cur) |x| : (cur = x.next) i += 1;
-    return indexBGInUtt(b) + i;
-}
-
-fn indexAPInUtt(a: *const AccentPhrase) i32 {
-    var i: i32 = 0;
-    var cur: ?*const AccentPhrase = a;
-    while (cur) |x| : (cur = x.prev) i += 1;
-    return i;
-}
-
-fn countAPInUtt(a: *const AccentPhrase) i32 {
-    var i: i32 = 0;
-    var cur = a.next;
-    while (cur) |x| : (cur = x.next) i += 1;
-    return indexAPInUtt(a) + i;
-}
-
-fn indexMoraInUtt(m: *const Mora) i32 {
-    var i: i32 = 0;
-    var cur: ?*const Mora = m;
-    while (cur) |x| : (cur = x.prev) i += 1;
-    return i;
-}
-
-fn countMoraInUtt(m: *const Mora) i32 {
-    var i: i32 = 0;
-    var cur = m.next;
-    while (cur) |x| : (cur = x.next) i += 1;
-    return indexMoraInUtt(m) + i;
-}
-
-fn buildLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error!LabelBuilder {
-    var lb = LabelBuilder.init(alloc);
-    errdefer lb.deinit();
+fn buildLabel(arena: Allocator, features: []const NJDFeature) Allocator.Error!LabelBuilder {
+    var lb = LabelBuilder.init(arena);
 
     for (features) |f| {
         const is_num_sep = std.mem.eql(u8, f.pos_group3, "数の区切り");
         const pron = if (is_num_sep) "" else f.pron;
         const pg3 = if (is_num_sep) "*" else f.pos_group3;
         const pos = convertPos(f.pos, f.pos_group1, f.pos_group2, pg3);
-        const ctype = convertPair(&njd2jpcommon_ctype_list, f.ctype);
-        const cform = convertPair(&njd2jpcommon_cform_list, f.cform);
+        const ctype = lookupPair(njd2jpcommon_ctype_map, njd2jpcommon_ctype_list[0].to, f.ctype);
+        const cform = lookupPair(njd2jpcommon_cform_map, njd2jpcommon_cform_list[0].to, f.cform);
         try lb.pushWord(pron, pos, ctype, cform, f.acc, f.chain_flag);
     }
+    lb.finalizeCounts();
     return lb;
 }
 
-/// Generate full-context HTS label strings from NJD features (mirrors `OpenJTalk.make_label`).
-pub fn makeLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error![][]u8 {
-    var lb = try buildLabel(alloc, features);
-    defer lb.deinit();
-
-    var num_phonemes: usize = 0;
-    var p_cur = lb.phoneme_head;
-    while (p_cur) |p| : (p_cur = p.next) num_phonemes += 1;
-    if (num_phonemes == 0) return try alloc.alloc([]u8, 0);
+/// Generate full-context HTS label strings into `arena` (zero final pack copy).
+pub fn makeLabelArena(arena: Allocator, features: []const NJDFeature) Allocator.Error![][]const u8 {
+    const lb = try buildLabel(arena, features);
+    const num_phonemes = lb.total_phonemes;
+    if (num_phonemes == 0) return &.{};
 
     const size = num_phonemes + 2;
-    const plist = try alloc.alloc([]const u8, size + 4);
-    defer alloc.free(plist);
+    const plist = try arena.alloc([]const u8, size + 4);
     plist[0] = PHONEME_UNKNOWN;
     plist[1] = PHONEME_UNKNOWN;
     plist[2] = PHONEME_SILENT;
@@ -903,21 +937,15 @@ pub fn makeLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error
     plist[size + 2] = PHONEME_UNKNOWN;
     plist[size + 3] = PHONEME_UNKNOWN;
     var idx: usize = 3;
-    p_cur = lb.phoneme_head;
+    var p_cur = lb.phoneme_head;
     while (p_cur) |p| : (p_cur = p.next) {
         plist[idx] = p.phoneme;
         idx += 1;
     }
 
-    var out: std.ArrayList([]u8) = .empty;
-    errdefer {
-        for (out.items) |s| alloc.free(s);
-        out.deinit(alloc);
-    }
-    try out.ensureTotalCapacity(alloc, size);
-
+    const out = try arena.alloc([]const u8, size);
     var line: std.ArrayList(u8) = .empty;
-    defer line.deinit(alloc);
+    try line.ensureTotalCapacity(arena, 192);
 
     var p = lb.phoneme_head.?;
     for (0..size) |i| {
@@ -926,20 +954,20 @@ pub fn makeLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error
         const is_sil = (i == 0 or i == size - 1);
 
         // Phoneme context
-        try line.print(alloc, "{s}^{s}-{s}+{s}={s}", .{
+        try line.print(arena, "{s}^{s}-{s}+{s}={s}", .{
             plist[i], plist[i + 1], plist[i + 2], plist[i + 3], plist[i + 4],
         });
 
         // A:
         if (is_sil or short_pause) {
-            try line.appendSlice(alloc, "/A:xx+xx+xx");
+            try line.appendSlice(arena, "/A:xx+xx+xx");
         } else {
             const m = p.up.?;
             const ap = m.up.up.?;
-            const tmp1 = indexMoraInAP(m);
-            const mora_cnt = countMoraInAP(m);
+            const tmp1 = m.idx_in_ap;
+            const mora_cnt = ap.mora_count;
             const tmp2 = if (ap.accent == 0) mora_cnt else ap.accent;
-            try line.print(alloc, "/A:{d}+{d}+{d}", .{
+            try line.print(arena, "/A:{d}+{d}+{d}", .{
                 limit(tmp1 - tmp2, -MAX_M, MAX_M),
                 limit(tmp1, 1, MAX_M),
                 limit(mora_cnt - tmp1 + 1, 1, MAX_M),
@@ -956,17 +984,17 @@ pub fn makeLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error
         else
             p.up.?.up.prev;
         if (wb) |w| {
-            try line.print(alloc, "/B:{s}-{s}_{s}", .{ w.pos, w.ctype, w.cform });
+            try line.print(arena, "/B:{s}-{s}_{s}", .{ w.pos, w.ctype, w.cform });
         } else {
-            try line.appendSlice(alloc, "/B:xx-xx_xx");
+            try line.appendSlice(arena, "/B:xx-xx_xx");
         }
 
         // C:
         if (is_sil or short_pause) {
-            try line.appendSlice(alloc, "/C:xx_xx+xx");
+            try line.appendSlice(arena, "/C:xx_xx+xx");
         } else {
             const w = p.up.?.up;
-            try line.print(alloc, "/C:{s}_{s}+{s}", .{ w.pos, w.ctype, w.cform });
+            try line.print(arena, "/C:{s}_{s}+{s}", .{ w.pos, w.ctype, w.cform });
         }
 
         // D:
@@ -979,9 +1007,9 @@ pub fn makeLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error
         else
             p.up.?.up.next;
         if (wd) |w| {
-            try line.print(alloc, "/D:{s}+{s}_{s}", .{ w.pos, w.ctype, w.cform });
+            try line.print(arena, "/D:{s}+{s}_{s}", .{ w.pos, w.ctype, w.cform });
         } else {
-            try line.appendSlice(alloc, "/D:xx+xx_xx");
+            try line.appendSlice(arena, "/D:xx+xx_xx");
         }
 
         // E:
@@ -992,42 +1020,42 @@ pub fn makeLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error
         else
             p.up.?.up.up.?.prev;
         if (ae) |a| {
-            const mc = countMoraInAP(a.head.head);
-            try line.print(alloc, "/E:{d}_{d}!{s}_{s}", .{
+            const mc = a.mora_count;
+            try line.print(arena, "/E:{d}_{d}!{s}_{s}", .{
                 limit(mc, 1, MAX_M),
                 limit(if (a.accent == 0) mc else a.accent, 1, MAX_M),
                 if (a.emotion) "1" else "0",
                 if (a.excl) "1" else "0",
             });
         } else {
-            try line.appendSlice(alloc, "/E:xx_xx!xx_xx");
+            try line.appendSlice(arena, "/E:xx_xx!xx_xx");
         }
         if (is_sil or short_pause or ae == null) {
-            try line.appendSlice(alloc, "-xx");
+            try line.appendSlice(arena, "-xx");
         } else {
             const a = ae.?;
             const is_pau = std.mem.eql(u8, a.tail.tail.tail.next.?.phoneme, PHONEME_SHORT_PAUSE);
-            try line.print(alloc, "-{d}", .{@as(i32, if (is_pau) 0 else 1)});
+            try line.print(arena, "-{d}", .{@as(i32, if (is_pau) 0 else 1)});
         }
 
         // F:
         const af: ?*const AccentPhrase = if (is_sil or short_pause) null else p.up.?.up.up.?;
         if (af) |a| {
-            const mc = countMoraInAP(a.head.head);
-            const tmp1 = indexAPInBG(a);
-            const tmp2 = indexMoraInBG(a.head.head);
-            try line.print(alloc, "/F:{d}_{d}#{s}_{s}@{d}_{d}|{d}_{d}", .{
+            const mc = a.mora_count;
+            const tmp1 = a.idx_in_bg;
+            const tmp2 = a.head.head.idx_in_bg;
+            try line.print(arena, "/F:{d}_{d}#{s}_{s}@{d}_{d}|{d}_{d}", .{
                 limit(mc, 1, MAX_M),
                 limit(if (a.accent == 0) mc else a.accent, 1, MAX_M),
                 if (a.emotion) "1" else "0",
                 if (a.excl) "1" else "0",
                 limit(tmp1, 1, MAX_M),
-                limit(countAPInBG(a) - tmp1 + 1, 1, MAX_M),
+                limit(a.up.ap_count - tmp1 + 1, 1, MAX_M),
                 limit(tmp2, 1, MAX_L),
-                limit(countMoraInBG(a.head.head) - tmp2 + 1, 1, MAX_L),
+                limit(a.up.mora_count - tmp2 + 1, 1, MAX_L),
             });
         } else {
-            try line.appendSlice(alloc, "/F:xx_xx#xx_xx@xx_xx|xx_xx");
+            try line.appendSlice(arena, "/F:xx_xx#xx_xx@xx_xx|xx_xx");
         }
 
         // G:
@@ -1038,22 +1066,22 @@ pub fn makeLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error
         else
             p.up.?.up.up.?.next;
         if (ag) |a| {
-            const mc = countMoraInAP(a.head.head);
-            try line.print(alloc, "/G:{d}_{d}%{s}_{s}", .{
+            const mc = a.mora_count;
+            try line.print(arena, "/G:{d}_{d}%{s}_{s}", .{
                 limit(mc, 1, MAX_M),
                 limit(if (a.accent == 0) mc else a.accent, 1, MAX_M),
                 if (a.emotion) "1" else "0",
                 if (a.excl) "1" else "0",
             });
         } else {
-            try line.appendSlice(alloc, "/G:xx_xx%xx_xx");
+            try line.appendSlice(arena, "/G:xx_xx%xx_xx");
         }
         if (is_sil or short_pause or ag == null) {
-            try line.appendSlice(alloc, "_xx");
+            try line.appendSlice(arena, "_xx");
         } else {
             const a = ag.?;
             const is_pau = std.mem.eql(u8, a.head.head.head.prev.?.phoneme, PHONEME_SHORT_PAUSE);
-            try line.print(alloc, "_{d}", .{@as(i32, if (is_pau) 0 else 1)});
+            try line.print(arena, "_{d}", .{@as(i32, if (is_pau) 0 else 1)});
         }
 
         // H:
@@ -1064,32 +1092,32 @@ pub fn makeLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error
         else
             p.up.?.up.up.?.up.prev;
         if (bh) |b| {
-            try line.print(alloc, "/H:{d}_{d}", .{
-                limit(countAPInBG(b.head), 1, MAX_M),
-                limit(countMoraInBG(b.head.head.head), 1, MAX_L),
+            try line.print(arena, "/H:{d}_{d}", .{
+                limit(b.ap_count, 1, MAX_M),
+                limit(b.mora_count, 1, MAX_L),
             });
         } else {
-            try line.appendSlice(alloc, "/H:xx_xx");
+            try line.appendSlice(arena, "/H:xx_xx");
         }
 
         // I:
         const bi: ?*const BreathGroup = if (is_sil or short_pause) null else p.up.?.up.up.?.up;
         if (bi) |b| {
-            const tmp1 = indexBGInUtt(b);
-            const tmp2 = indexAPInUtt(b.head);
-            const tmp3 = indexMoraInUtt(b.head.head.head);
-            try line.print(alloc, "/I:{d}-{d}@{d}+{d}&{d}-{d}|{d}+{d}", .{
-                limit(countAPInBG(b.head), 1, MAX_M),
-                limit(countMoraInBG(b.head.head.head), 1, MAX_L),
+            const tmp1 = b.idx_in_utt;
+            const tmp2 = b.head.idx_in_utt;
+            const tmp3 = b.head.head.head.idx_in_utt;
+            try line.print(arena, "/I:{d}-{d}@{d}+{d}&{d}-{d}|{d}+{d}", .{
+                limit(b.ap_count, 1, MAX_M),
+                limit(b.mora_count, 1, MAX_L),
                 limit(tmp1, 1, MAX_S),
-                limit(countBGInUtt(b) - tmp1 + 1, 1, MAX_S),
+                limit(lb.total_bg - tmp1 + 1, 1, MAX_S),
                 limit(tmp2, 1, MAX_M),
-                limit(countAPInUtt(b.head) - tmp2 + 1, 1, MAX_M),
+                limit(lb.total_ap - tmp2 + 1, 1, MAX_M),
                 limit(tmp3, 1, MAX_LL),
-                limit(countMoraInUtt(b.head.head.head) - tmp3 + 1, 1, MAX_LL),
+                limit(lb.total_mora - tmp3 + 1, 1, MAX_LL),
             });
         } else {
-            try line.appendSlice(alloc, "/I:xx-xx@xx+xx&xx-xx|xx+xx");
+            try line.appendSlice(arena, "/I:xx-xx@xx+xx&xx-xx|xx+xx");
         }
 
         // J:
@@ -1100,56 +1128,130 @@ pub fn makeLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error
         else
             p.up.?.up.up.?.up.next;
         if (bj) |b| {
-            try line.print(alloc, "/J:{d}_{d}", .{
-                limit(countAPInBG(b.head), 1, MAX_M),
-                limit(countMoraInBG(b.head.head.head), 1, MAX_L),
+            try line.print(arena, "/J:{d}_{d}", .{
+                limit(b.ap_count, 1, MAX_M),
+                limit(b.mora_count, 1, MAX_L),
             });
         } else {
-            try line.appendSlice(alloc, "/J:xx_xx");
+            try line.appendSlice(arena, "/J:xx_xx");
         }
 
         // K:
-        try line.print(alloc, "/K:{d}+{d}-{d}", .{
-            limit(countBGInUtt(lb.breath_head.?), 1, MAX_S),
-            limit(countAPInUtt(lb.accent_head.?), 1, MAX_M),
-            limit(countMoraInUtt(lb.mora_head.?), 1, MAX_LL),
+        try line.print(arena, "/K:{d}+{d}-{d}", .{
+            limit(lb.total_bg, 1, MAX_S),
+            limit(lb.total_ap, 1, MAX_M),
+            limit(lb.total_mora, 1, MAX_LL),
         });
 
-        try out.append(alloc, try alloc.dupe(u8, line.items));
+        out[i] = try arena.dupe(u8, line.items);
 
         if (i > 0 and i + 2 < size) {
             p = p.next.?;
         }
     }
 
-    return try out.toOwnedSlice(alloc);
+    return out;
 }
 
-/// Extract phoneme sequence (excluding leading/trailing `sil`), mirroring `pyopenjtalk.g2p(..., kana=False)`.
-pub fn extractPhonemes(alloc: Allocator, features: []const NJDFeature) Allocator.Error![][]u8 {
-    var lb = try buildLabel(alloc, features);
-    defer lb.deinit();
+/// Generate full-context HTS label strings packed into a compact `StringList`.
+pub fn makeLabel(alloc: Allocator, features: []const NJDFeature) Allocator.Error!types.StringList {
+    var scratch = types.ScratchArena(16384).init(alloc);
+    defer scratch.deinit();
 
-    var out: std.ArrayList([]u8) = .empty;
-    errdefer {
-        for (out.items) |s| alloc.free(s);
-        out.deinit(alloc);
-    }
-    var cur = lb.phoneme_head;
-    while (cur) |p| : (cur = p.next) {
-        try out.append(alloc, try alloc.dupe(u8, p.phoneme));
-    }
-    return try out.toOwnedSlice(alloc);
+    const labels = try makeLabelArena(scratch.allocator(), features);
+    return types.StringList.pack(alloc, labels);
 }
 
-/// Extract katakana pronunciation string, mirroring `pyopenjtalk.g2p(..., kana=True, join=True)`.
+/// Fast direct phoneme extraction into `arena` (skips Word/Mora/AccentPhrase/BreathGroup tree construction).
+pub fn collectPhonemesArena(arena: Allocator, features: []const NJDFeature) Allocator.Error![][]const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.ensureTotalCapacity(arena, features.len * 4 + 8);
+
+    var short_pause_flag = false;
+
+    for (features) |f| {
+        const is_num_sep = std.mem.eql(u8, f.pos_group3, "数の区切り");
+        const pron_in = if (is_num_sep) "" else f.pron;
+
+        if (std.mem.eql(u8, pron_in, MORA_SHORT_PAUSE) or
+            std.mem.eql(u8, pron_in, MORA_QUESTION) or
+            std.mem.eql(u8, pron_in, MORA_EXCLAMATION))
+        {
+            short_pause_flag = true;
+            continue;
+        }
+
+        var is_first_word = true;
+        var pron = pron_in;
+        while (pron.len > 0) {
+            if (std.mem.startsWith(u8, pron, MORA_LONG_VOWEL)) {
+                if (out.items.len > 0 and !short_pause_flag) {
+                    const last = out.items[out.items.len - 1];
+                    try out.append(arena, last);
+                }
+                pron = pron[MORA_LONG_VOWEL.len..];
+            } else if (std.mem.startsWith(u8, pron, MORA_UNVOICE)) {
+                if (out.items.len > 0 and !is_first_word) {
+                    out.items[out.items.len - 1] = unvoicePhoneme(out.items[out.items.len - 1]);
+                }
+                pron = pron[MORA_UNVOICE.len..];
+            } else {
+                const entry = matchMoraEntry(pron) orelse break;
+                if (short_pause_flag) {
+                    if (out.items.len > 0 and !std.mem.eql(u8, out.items[out.items.len - 1], PHONEME_SHORT_PAUSE)) {
+                        try out.append(arena, PHONEME_SHORT_PAUSE);
+                    }
+                    short_pause_flag = false;
+                }
+                try out.append(arena, entry.p1);
+                if (entry.p2) |p2| {
+                    try out.append(arena, p2);
+                }
+                is_first_word = false;
+                pron = pron[entry.mora.len..];
+            }
+        }
+    }
+
+    return out.items;
+}
+
+/// Extract phoneme sequence (excluding leading/trailing `sil`) packed into a compact `StringList`.
+pub fn extractPhonemes(alloc: Allocator, features: []const NJDFeature) Allocator.Error!types.StringList {
+    var scratch = types.ScratchArena(4096).init(alloc);
+    defer scratch.deinit();
+
+    const phs = try collectPhonemesArena(scratch.allocator(), features);
+    return types.StringList.pack(alloc, phs);
+}
+
+/// Extract phoneme sequence joined directly with `separator` in a single output allocation.
+pub fn extractPhonemesJoined(
+    out_alloc: Allocator,
+    scratch: Allocator,
+    features: []const NJDFeature,
+    separator: []const u8,
+) Allocator.Error![]u8 {
+    const phs = try collectPhonemesArena(scratch, features);
+    return std.mem.join(out_alloc, separator, phs);
+}
+
+/// Extract joined katakana pronunciation string, mirroring `pyopenjtalk.g2p(..., kana=True, join=True)`.
 pub fn extractKana(alloc: Allocator, features: []const NJDFeature) Allocator.Error![]u8 {
+    var est: usize = 0;
+    for (features) |f| {
+        est += if (std.mem.eql(u8, f.pos, "記号")) f.string.len else f.pron.len;
+    }
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
+    try out.ensureTotalCapacity(alloc, est);
 
     for (features) |f| {
         const src = if (std.mem.eql(u8, f.pos, "記号")) f.string else f.pron;
-        // Strip unvoice marker '’'
+        if (std.mem.indexOf(u8, src, MORA_UNVOICE) == null) {
+            try out.appendSlice(alloc, src);
+            continue;
+        }
         var pos: usize = 0;
         while (pos < src.len) {
             if (std.mem.startsWith(u8, src[pos..], MORA_UNVOICE)) {
@@ -1161,4 +1263,33 @@ pub fn extractKana(alloc: Allocator, features: []const NJDFeature) Allocator.Err
         }
     }
     return try out.toOwnedSlice(alloc);
+}
+
+/// Extract per-morpheme katakana pronunciation tokens, mirroring `pyopenjtalk.g2p(..., kana=True, join=False)`.
+pub fn extractKanaTokens(alloc: Allocator, features: []const NJDFeature) Allocator.Error!types.StringList {
+    if (features.len == 0) return .empty;
+    var scratch = types.ScratchArena(4096).init(alloc);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+
+    const tokens = try a.alloc([]const u8, features.len);
+    for (features, 0..) |f, i| {
+        const src = if (std.mem.eql(u8, f.pos, "記号")) f.string else f.pron;
+        if (std.mem.indexOf(u8, src, MORA_UNVOICE) == null) {
+            tokens[i] = src;
+        } else {
+            var buf: std.ArrayList(u8) = .empty;
+            var pos: usize = 0;
+            while (pos < src.len) {
+                if (std.mem.startsWith(u8, src[pos..], MORA_UNVOICE)) {
+                    pos += MORA_UNVOICE.len;
+                } else {
+                    try buf.append(a, src[pos]);
+                    pos += 1;
+                }
+            }
+            tokens[i] = buf.items;
+        }
+    }
+    return types.StringList.pack(alloc, tokens);
 }

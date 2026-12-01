@@ -124,10 +124,10 @@ pub fn readUnknownKanji(alloc: Allocator, features: []NJDFeature) Allocator.Erro
 
         try NJDFeature.replaceField(alloc, &f.read, read_buf.items);
         try NJDFeature.replaceField(alloc, &f.pron, pron);
-        try NJDFeature.replaceField(alloc, &f.pos, "名詞");
-        try NJDFeature.replaceField(alloc, &f.pos_group1, "一般");
-        try NJDFeature.replaceField(alloc, &f.pos_group2, "*");
-        try NJDFeature.replaceField(alloc, &f.pos_group3, "*");
+        f.pos = "名詞";
+        f.pos_group1 = "一般";
+        f.pos_group2 = "*";
+        f.pos_group3 = "*";
         f.mora_size = unicode.countKanaMora(pron);
         f.acc = 0;
         f.chain_flag = -1;

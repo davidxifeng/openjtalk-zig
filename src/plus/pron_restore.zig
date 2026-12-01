@@ -54,9 +54,8 @@ pub fn revertPronToRead(
     for (features) |*f| {
         if (use_read_as_pron) {
             if (std.mem.eql(u8, f.pron, f.read)) continue;
-            try NJDFeature.replaceField(alloc, &f.pron, f.read);
-            const phs = try jpcommon.extractPhonemes(alloc, f[0..1]);
-            defer types.freeStrings(alloc, phs);
+            f.pron = f.read;
+            const phs = try jpcommon.collectPhonemesArena(alloc, f[0..1]);
             var mora_cnt: i32 = 0;
             for (phs) |p| {
                 if (isMoraPhoneme(p)) mora_cnt += 1;

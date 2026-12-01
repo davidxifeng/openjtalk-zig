@@ -3,13 +3,9 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const types = @import("../types.zig");
-const jpcommon = @import("jpcommon.zig");
 
-pub const NJDFeature = types.NJDFeature;
 pub const ProsodyPitch = types.ProsodyPitch;
 pub const ProsodyFormat = types.ProsodyFormat;
-pub const ProsodicMarkerKind = types.ProsodicMarkerKind;
-pub const ProsodicItem = types.ProsodicItem;
 
 const ParsedLabel = struct {
     phoneme: []const u8,
@@ -19,26 +15,19 @@ const ParsedLabel = struct {
     accent_distance: ?i32 = null,
 };
 
-fn isAccentBoundaryFinalPhoneme(p: []const u8) bool {
-    const finals = [_][]const u8{ "a", "e", "i", "o", "u", "A", "E", "I", "O", "U", "N", "cl" };
-    for (finals) |f| {
-        if (std.mem.eql(u8, p, f)) return true;
+inline fn isAccentBoundaryFinalPhoneme(p: []const u8) bool {
+    if (p.len == 1) {
+        return switch (p[0]) {
+            'a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U', 'N' => true,
+            else => false,
+        };
     }
-    return false;
+    return std.mem.eql(u8, p, "cl");
 }
 
-fn markerSymbol(kind: ProsodicMarkerKind) []const u8 {
-    return switch (kind) {
-        .accent_phrase_boundary => "#",
-        .pause => "_",
-        .interrogative => "?",
-        .exclamatory => "!",
-    };
-}
-
-fn parseFullcontextProsody(alloc: Allocator, labels: []const []const u8) ![]ParsedLabel {
+fn parseFullcontextProsody(arena: Allocator, labels: []const []const u8) ![]ParsedLabel {
     var out: std.ArrayList(ParsedLabel) = .empty;
-    errdefer out.deinit(alloc);
+    try out.ensureTotalCapacity(arena, labels.len);
 
     for (labels) |label| {
         const slash = std.mem.indexOfScalar(u8, label, '/') orelse return error.InvalidFullcontextLabel;
@@ -49,7 +38,7 @@ fn parseFullcontextProsody(alloc: Allocator, labels: []const []const u8) ![]Pars
 
         if (std.mem.eql(u8, phoneme, "sil") or std.mem.eql(u8, phoneme, "xx")) continue;
         if (std.mem.eql(u8, phoneme, "pau")) {
-            try out.append(alloc, .{ .phoneme = phoneme });
+            out.appendAssumeCapacity(.{ .phoneme = phoneme });
             continue;
         }
 
@@ -68,7 +57,7 @@ fn parseFullcontextProsody(alloc: Allocator, labels: []const []const u8) ![]Pars
         const under = std.mem.indexOfScalar(u8, f_str[0..hash], '_') orelse return error.InvalidFullcontextLabel;
         const acc_s = f_str[under + 1 .. hash];
 
-        try out.append(alloc, .{
+        out.appendAssumeCapacity(.{
             .phoneme = phoneme,
             .accent_nucleus = std.fmt.parseInt(i32, acc_s, 10) catch return error.InvalidFullcontextLabel,
             .mora_position = std.fmt.parseInt(i32, pos_s, 10) catch return error.InvalidFullcontextLabel,
@@ -76,31 +65,27 @@ fn parseFullcontextProsody(alloc: Allocator, labels: []const []const u8) ![]Pars
             .accent_distance = std.fmt.parseInt(i32, dist_s, 10) catch return error.InvalidFullcontextLabel,
         });
     }
-    return try out.toOwnedSlice(alloc);
+    return out.items;
 }
 
-/// Format prosody phonemes directly from HTS full-context labels (`^`, `[`/`]` or `H_`/`L_` or `:1`/`:0`, `#`, `_`, `?`, `!`, `$`).
-pub fn formatProsodyFromLabels(
-    alloc: Allocator,
+/// Format prosody phonemes into `arena` directly from HTS full-context labels.
+pub fn formatProsodyFromLabelsArena(
+    arena: Allocator,
     labels: []const []const u8,
     format: ProsodyFormat,
-) ![][]u8 {
-    const parsed = try parseFullcontextProsody(alloc, labels);
-    defer alloc.free(parsed);
-    if (parsed.len == 0) return try alloc.alloc([]u8, 0);
+) ![][]const u8 {
+    const parsed = try parseFullcontextProsody(arena, labels);
+    if (parsed.len == 0) return &.{};
 
-    var out: std.ArrayList([]u8) = .empty;
-    errdefer {
-        for (out.items) |s| alloc.free(s);
-        out.deinit(alloc);
-    }
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.ensureTotalCapacity(arena, parsed.len * 2 + 2);
 
-    try out.append(alloc, try alloc.dupe(u8, "^"));
+    try out.append(arena, "^");
     var prev_pitch: ?ProsodyPitch = null;
 
     for (parsed, 0..) |pl, idx| {
         if (std.mem.eql(u8, pl.phoneme, "pau")) {
-            try out.append(alloc, try alloc.dupe(u8, markerSymbol(.pause)));
+            try out.append(arena, "_");
             if (format == .default) prev_pitch = null;
             continue;
         }
@@ -120,29 +105,43 @@ pub fn formatProsodyFromLabels(
 
         if (format == .default) {
             if (prev_pitch == .low and pitch == .high) {
-                try out.append(alloc, try alloc.dupe(u8, "["));
+                try out.append(arena, "[");
             } else if (prev_pitch == .high and pitch == .low) {
-                try out.append(alloc, try alloc.dupe(u8, "]"));
+                try out.append(arena, "]");
             }
             prev_pitch = pitch;
-            try out.append(alloc, try alloc.dupe(u8, pl.phoneme));
+            try out.append(arena, pl.phoneme);
         } else if (format == .prefix) {
             const pfx: []const u8 = if (pitch == .high) "H_" else "L_";
-            try out.append(alloc, try std.mem.concat(alloc, u8, &.{ pfx, pl.phoneme }));
+            try out.append(arena, try std.mem.concat(arena, u8, &.{ pfx, pl.phoneme }));
         } else {
             const sfx: []const u8 = if (pitch == .high) ":1" else ":0";
-            try out.append(alloc, try std.mem.concat(alloc, u8, &.{ pl.phoneme, sfx }));
+            try out.append(arena, try std.mem.concat(arena, u8, &.{ pl.phoneme, sfx }));
         }
 
         if (idx + 1 < parsed.len and !std.mem.eql(u8, parsed[idx + 1].phoneme, "pau")) {
             const next_pos = parsed[idx + 1].mora_position orelse 0;
             if (rem == 1 and next_pos == 1 and isAccentBoundaryFinalPhoneme(pl.phoneme)) {
-                try out.append(alloc, try alloc.dupe(u8, markerSymbol(.accent_phrase_boundary)));
+                try out.append(arena, "#");
                 if (format == .default) prev_pitch = null;
             }
         }
     }
 
-    try out.append(alloc, try alloc.dupe(u8, "$"));
-    return try out.toOwnedSlice(alloc);
+    try out.append(arena, "$");
+    return out.items;
+}
+
+/// Format prosody phonemes directly from HTS full-context labels (`^`, `[`/`]` or `H_`/`L_` or `:1`/`:0`, `#`, `_`, `$`),
+/// packed into a compact `StringList`.
+pub fn formatProsodyFromLabels(
+    alloc: Allocator,
+    labels: []const []const u8,
+    format: ProsodyFormat,
+) !types.StringList {
+    var scratch = types.ScratchArena(4096).init(alloc);
+    defer scratch.deinit();
+
+    const items = try formatProsodyFromLabelsArena(scratch.allocator(), labels, format);
+    return types.StringList.pack(alloc, items);
 }

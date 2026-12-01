@@ -19,26 +19,19 @@ const List = struct {
     head: ?*Node = null,
     tail: ?*Node = null,
 
-    fn fromArrayList(alloc: Allocator, arr: *std.ArrayList(NJDFeature)) Allocator.Error!List {
-        var list = List{ .alloc = alloc };
-        errdefer list.deinit();
-        var moved: usize = 0;
-        errdefer {
-            // Free any features that were NOT yet moved into `list`.
-            for (arr.items[moved..]) |*feat| feat.deinit(alloc);
-            arr.items.len = 0;
+    fn fromArrayList(arena: Allocator, arr: *std.ArrayList(NJDFeature)) Allocator.Error!List {
+        var list = List{ .alloc = arena };
+        if (arr.items.len == 0) return list;
+        const nodes = try arena.alloc(Node, arr.items.len);
+        for (arr.items, 0..) |feat, i| {
+            nodes[i] = .{
+                .f = feat,
+                .prev = if (i > 0) &nodes[i - 1] else null,
+                .next = if (i + 1 < arr.items.len) &nodes[i + 1] else null,
+            };
         }
-        for (arr.items) |feat| {
-            const n = try alloc.create(Node);
-            n.* = .{ .f = feat, .prev = list.tail, .next = null };
-            moved += 1;
-            if (list.tail) |t| {
-                t.next = n;
-            } else {
-                list.head = n;
-            }
-            list.tail = n;
-        }
+        list.head = &nodes[0];
+        list.tail = &nodes[arr.items.len - 1];
         arr.items.len = 0;
         return list;
     }
@@ -49,24 +42,14 @@ const List = struct {
         while (cur) |n| : (cur = n.next) count += 1;
         try arr.ensureTotalCapacity(self.alloc, count);
         cur = self.head;
-        while (cur) |n| {
-            const nxt = n.next;
+        while (cur) |n| : (cur = n.next) {
             arr.appendAssumeCapacity(n.f);
-            self.alloc.destroy(n);
-            cur = nxt;
         }
         self.head = null;
         self.tail = null;
     }
 
     fn deinit(self: *List) void {
-        var cur = self.head;
-        while (cur) |n| {
-            const nxt = n.next;
-            n.f.deinit(self.alloc);
-            self.alloc.destroy(n);
-            cur = nxt;
-        }
         self.head = null;
         self.tail = null;
     }
@@ -83,8 +66,6 @@ const List = struct {
         } else {
             self.tail = node.prev;
         }
-        node.f.deinit(self.alloc);
-        self.alloc.destroy(node);
         return next;
     }
 
@@ -134,7 +115,7 @@ inline fn contains(haystack: []const u8, needle: []const u8) bool {
     return std.mem.indexOf(u8, haystack, needle) != null;
 }
 
-fn setField(alloc: Allocator, field: *[]u8, val: []const u8) Allocator.Error!void {
+fn setField(alloc: Allocator, field: *[]const u8, val: []const u8) Allocator.Error!void {
     try NJDFeature.replaceField(alloc, field, if (val.len == 0) "*" else val);
 }
 
@@ -180,9 +161,7 @@ fn loadSingleCsvIntoNode(alloc: Allocator, node: *Node, csv: []const u8) Allocat
 
 fn makeNodeFromCsv(alloc: Allocator, csv: []const u8) Allocator.Error!*Node {
     const n = try alloc.create(Node);
-    errdefer alloc.destroy(n);
-    n.* = .{ .f = try node_mod.makeDefaultNode(alloc) };
-    errdefer n.f.deinit(alloc);
+    n.* = .{ .f = node_mod.makeDefaultNode() };
     try loadSingleCsvIntoNode(alloc, n, csv);
     return n;
 }
@@ -796,18 +775,14 @@ fn convertNumerativePron(alloc: Allocator, table: []const r.SoundMod, node1: *co
     if (mod_type == 1) {
         for (r.voiced_sound_symbol_list) |pair| {
             if (startsWith(node2.f.pron, pair.from)) {
-                const joined = try std.mem.concat(alloc, u8, &.{ pair.to, node2.f.pron[pair.from.len..] });
-                alloc.free(node2.f.pron);
-                node2.f.pron = joined;
+                node2.f.pron = try std.mem.concat(alloc, u8, &.{ pair.to, node2.f.pron[pair.from.len..] });
                 break;
             }
         }
     } else if (mod_type == 2) {
         for (r.semivoiced_sound_symbol_list) |pair| {
             if (startsWith(node2.f.pron, pair.from)) {
-                const joined = try std.mem.concat(alloc, u8, &.{ pair.to, node2.f.pron[pair.from.len..] });
-                alloc.free(node2.f.pron);
-                node2.f.pron = joined;
+                node2.f.pron = try std.mem.concat(alloc, u8, &.{ pair.to, node2.f.pron[pair.from.len..] });
                 break;
             }
         }
@@ -2421,8 +2396,7 @@ fn setApproximateNumberReadings(list: *List) Allocator.Error!void {
         if (first.prev == null or !contains(first.prev.?.f.string, r.GATSU)) continue;
         for (r.conv_table5) |pair| {
             if (eql(first.f.string, pair.from)) {
-                var tmp = Node{ .f = try node_mod.makeDefaultNode(list.alloc) };
-                defer tmp.f.deinit(list.alloc);
+                var tmp = Node{ .f = node_mod.makeDefaultNode() };
                 try loadSingleCsvIntoNode(list.alloc, &tmp, pair.to);
                 try setField(list.alloc, &first.f.read, tmp.f.read);
                 try setField(list.alloc, &first.f.pron, tmp.f.pron);
@@ -2647,9 +2621,7 @@ fn geminateOneBeforeKango(list: *List) Allocator.Error!void {
             var matched_h = false;
             for (h_heads) |hh| {
                 if (startsWith(nx.f.pron, hh.from)) {
-                    const joined = try std.mem.concat(list.alloc, u8, &.{ hh.to, nx.f.pron[hh.from.len..] });
-                    list.alloc.free(nx.f.pron);
-                    nx.f.pron = joined;
+                    nx.f.pron = try std.mem.concat(list.alloc, u8, &.{ hh.to, nx.f.pron[hh.from.len..] });
                     matched_h = true;
                     break;
                 }
@@ -2905,9 +2877,7 @@ pub fn setDigit(alloc: Allocator, features: *std.ArrayList(NJDFeature)) Allocato
                     const seion = [_][]const u8{ "ハ", "ヒ", "フ", "ヘ", "ホ" };
                     for (handakuon, seion) |hd, se| {
                         if (startsWith(n.f.pron, hd)) {
-                            const joined = try std.mem.concat(alloc, u8, &.{ se, n.f.pron[hd.len..] });
-                            alloc.free(n.f.pron);
-                            n.f.pron = joined;
+                            n.f.pron = try std.mem.concat(alloc, u8, &.{ se, n.f.pron[hd.len..] });
                             break;
                         }
                     }

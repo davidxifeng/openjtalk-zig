@@ -1,5 +1,5 @@
 //! MeCab morphological analyzer: immutable `Dictionary`, Lattice + Viterbi shortest path,
-//! `parseLatticeWithNumeralBoundaries`, symbol chunk expansion, and N-best A* search.
+//! `parseLatticeWithNumeralBoundaries`, and symbol chunk expansion.
 //!
 //! Mirrors `tokenizer.cpp`, `viterbi.cpp`, `mecab.cpp`, and `openjtalk.pyx` in `pyopenjtalk-plus 0.4.1.post10`.
 
@@ -18,9 +18,13 @@ pub const Token = dict_mod.Token;
 pub const CharProperty = char_prop_mod.CharProperty;
 pub const CharInfo = char_prop_mod.CharInfo;
 pub const Matrix = matrix_mod.Matrix;
+pub const DetailedMecabResult = types.DetailedMecabResult;
+pub const CandidateNode = types.CandidateNode;
 
 pub const NO_DICTIONARY_INDEX: u8 = 255;
 pub const DEFAULT_MAX_GROUPING_SIZE: usize = 24;
+
+const NONE: u32 = std.math.maxInt(u32);
 
 pub const NodeStat = enum(u8) {
     nor = 0,
@@ -52,7 +56,9 @@ pub const Dictionary = struct {
     unk_tokens: [][]const Token,
     user_dics: []UserDictEntry,
 
-    pub fn open(alloc: Allocator, dict_dir: []const u8, user_dics_spec: []const types.UserDicSpec) !Dictionary {
+    /// Open a MeCab v102 binary dictionary directory (`sys.dic`, `unk.dic`, `char.bin`, `matrix.bin`)
+    /// plus any optional user dictionaries configured in `opts`.
+    pub fn open(alloc: Allocator, dict_dir: []const u8, opts: types.DictionaryOptions) !Dictionary {
         const sys_path = try std.fs.path.join(alloc, &.{ dict_dir, "sys.dic" });
         defer alloc.free(sys_path);
         const unk_path = try std.fs.path.join(alloc, &.{ dict_dir, "unk.dic" });
@@ -64,30 +70,14 @@ pub const Dictionary = struct {
 
         var sys_dic = try BinDict.open(sys_path);
         errdefer sys_dic.close();
-        if (sys_dic.dic_type != dict_mod.MECAB_SYS_DIC) return error.NotSystemDictionary;
-
         var unk_dic = try BinDict.open(unk_path);
         errdefer unk_dic.close();
-
         var char_prop = try CharProperty.open(char_path);
         errdefer char_prop.close();
-
         var matrix = try Matrix.open(mat_path);
         errdefer matrix.close();
 
-        if (sys_dic.lsize != matrix.lsize or sys_dic.rsize != matrix.rsize) {
-            return error.IncompatibleMatrix;
-        }
-
-        const unk_tokens = try alloc.alloc([]const Token, char_prop.cat_count);
-        errdefer alloc.free(unk_tokens);
-        for (0..char_prop.cat_count) |i| {
-            const cat_name = char_prop.categoryName(i);
-            const val = unk_dic.exactMatchSearch(cat_name) orelse return error.MissingUnkCategory;
-            unk_tokens[i] = unk_dic.tokenSlice(val);
-        }
-
-        if (user_dics_spec.len >= NO_DICTIONARY_INDEX) return error.TooManyUserDictionaries;
+        if (opts.user_dics.len >= NO_DICTIONARY_INDEX) return error.TooManyUserDictionaries;
         var user_list: std.ArrayList(UserDictEntry) = .empty;
         errdefer {
             for (user_list.items) |*u| {
@@ -96,7 +86,7 @@ pub const Dictionary = struct {
             }
             user_list.deinit(alloc);
         }
-        for (user_dics_spec) |spec| {
+        for (opts.user_dics) |spec| {
             var ud = try BinDict.open(spec.path);
             errdefer ud.close();
             if (ud.dic_type != dict_mod.MECAB_USR_DIC) return error.NotUserDictionary;
@@ -108,6 +98,68 @@ pub const Dictionary = struct {
                 .path = pcopy,
                 .is_reading_protected = spec.is_reading_protected,
             });
+        }
+
+        return finishInit(alloc, sys_dic, unk_dic, char_prop, matrix, &user_list);
+    }
+
+    /// Open a MeCab dictionary directly from in-memory slices (e.g., `@embedFile` or pre-loaded buffers).
+    /// The backing slices must remain valid until `deinit()` is called.
+    pub fn openFromBuffers(alloc: Allocator, buffers: types.DictionaryBuffers) !Dictionary {
+        var sys_dic = try BinDict.fromSlice(buffers.sys_dic);
+        errdefer sys_dic.close();
+        var unk_dic = try BinDict.fromSlice(buffers.unk_dic);
+        errdefer unk_dic.close();
+        var char_prop = try CharProperty.fromSlice(buffers.char_bin);
+        errdefer char_prop.close();
+        var matrix = try Matrix.fromSlice(buffers.matrix_bin);
+        errdefer matrix.close();
+
+        if (buffers.user_dics.len >= NO_DICTIONARY_INDEX) return error.TooManyUserDictionaries;
+        var user_list: std.ArrayList(UserDictEntry) = .empty;
+        errdefer {
+            for (user_list.items) |*u| {
+                u.dict.close();
+                alloc.free(u.path);
+            }
+            user_list.deinit(alloc);
+        }
+        for (buffers.user_dics) |ub| {
+            var ud = try BinDict.fromSlice(ub.bytes);
+            errdefer ud.close();
+            if (ud.dic_type != dict_mod.MECAB_USR_DIC) return error.NotUserDictionary;
+            if (!sys_dic.isCompatible(&ud)) return error.IncompatibleUserDictionary;
+            const pcopy = try alloc.dupe(u8, ub.name);
+            errdefer alloc.free(pcopy);
+            try user_list.append(alloc, .{
+                .dict = ud,
+                .path = pcopy,
+                .is_reading_protected = ub.is_reading_protected,
+            });
+        }
+
+        return finishInit(alloc, sys_dic, unk_dic, char_prop, matrix, &user_list);
+    }
+
+    fn finishInit(
+        alloc: Allocator,
+        sys_dic: BinDict,
+        unk_dic: BinDict,
+        char_prop: CharProperty,
+        matrix: Matrix,
+        user_list: *std.ArrayList(UserDictEntry),
+    ) !Dictionary {
+        if (sys_dic.dic_type != dict_mod.MECAB_SYS_DIC) return error.NotSystemDictionary;
+        if (sys_dic.lsize != matrix.lsize or sys_dic.rsize != matrix.rsize) {
+            return error.IncompatibleMatrix;
+        }
+
+        const unk_tokens = try alloc.alloc([]const Token, char_prop.cat_count);
+        errdefer alloc.free(unk_tokens);
+        for (0..char_prop.cat_count) |i| {
+            const cat_name = char_prop.categoryName(i);
+            const val = unk_dic.exactMatchSearch(cat_name) orelse return error.MissingUnkCategory;
+            unk_tokens[i] = unk_dic.tokenSlice(val);
         }
 
         return .{
@@ -157,72 +209,59 @@ pub const Dictionary = struct {
         return false;
     }
 
-    fn dictByIndex(self: *const Dictionary, idx: usize) *const BinDict {
+    inline fn dictByIndex(self: *const Dictionary, idx: usize) *const BinDict {
         if (idx == 0) return &self.sys_dic;
         return &self.user_dics[idx - 1].dict;
     }
 
-    fn totalDictCount(self: *const Dictionary) usize {
+    inline fn totalDictCount(self: *const Dictionary) usize {
         return 1 + self.user_dics.len;
     }
 };
 
+/// Compact 64-byte Viterbi lattice node (fits in a single CPU cache line).
 const LatticeNode = struct {
-    surface_start: usize = 0,
-    length: usize = 0,
-    rlength: usize = 0,
+    feature: []const u8 = "",
+    cost: i64 = 0,
+    surface_start: u32 = 0,
+    length: u32 = 0,
+    rlength: u32 = 0,
+    prev: u32 = NONE,
+    next: u32 = NONE,
+    bnext: u32 = NONE,
+    enext: u32 = NONE,
     lc_attr: u16 = 0,
     rc_attr: u16 = 0,
     pos_id: u16 = 0,
     wcost: i16 = 0,
     stat: NodeStat = .nor,
     dictionary_index: u8 = NO_DICTIONARY_INDEX,
-    feature: []const u8 = "",
-    prev: ?usize = null,
-    next: ?usize = null,
-    bnext: ?usize = null,
-    enext: ?usize = null,
-    cost: i64 = 0,
 };
 
 const Lattice = struct {
     nodes: std.ArrayList(LatticeNode) = .empty,
-    begin_nodes: []?usize = &.{},
-    end_nodes: []?usize = &.{},
-    bos_idx: usize = 0,
-    eos_idx: usize = 0,
-
-    fn deinit(self: *Lattice, alloc: Allocator) void {
-        self.nodes.deinit(alloc);
-        if (self.begin_nodes.len > 0) alloc.free(self.begin_nodes);
-        if (self.end_nodes.len > 0) alloc.free(self.end_nodes);
-        self.* = undefined;
-    }
+    end_nodes: []u32 = &.{},
+    bos_idx: u32 = 0,
+    eos_idx: u32 = 0,
 };
 
 fn buildLattice(
-    alloc: Allocator,
+    arena: Allocator,
     dict: *const Dictionary,
     sentence: []const u8,
     boundaries: ?[]const BoundaryConstraint,
-) !Lattice {
+) Allocator.Error!Lattice {
     const len = sentence.len;
     var lat = Lattice{};
-    errdefer lat.deinit(alloc);
 
-    lat.begin_nodes = try alloc.alloc(?usize, len + 1);
-    @memset(lat.begin_nodes, null);
-    lat.end_nodes = try alloc.alloc(?usize, len + 1);
-    @memset(lat.end_nodes, null);
+    lat.end_nodes = try arena.alloc(u32, len + 1);
+    @memset(lat.end_nodes, NONE);
 
-    try lat.nodes.ensureTotalCapacity(alloc, len * 2 + 16);
+    try lat.nodes.ensureTotalCapacity(arena, len * 2 + 16);
 
     // BOS node
-    const bos_idx = lat.nodes.items.len;
-    try lat.nodes.append(alloc, .{
-        .surface_start = 0,
-        .length = 0,
-        .rlength = 0,
+    const bos_idx: u32 = @intCast(lat.nodes.items.len);
+    try lat.nodes.append(arena, .{
         .stat = .bos,
         .cost = 0,
     });
@@ -232,55 +271,51 @@ fn buildLattice(
     var da_buf: [512]dict_mod.PrefixMatch = undefined;
 
     for (0..len) |pos| {
-        if (lat.end_nodes[pos] == null) continue;
-        const right_head = try lookupAt(alloc, dict, sentence, pos, boundaries, &lat, &da_buf);
-        lat.begin_nodes[pos] = right_head;
+        if (lat.end_nodes[pos] == NONE) continue;
+        const right_head = try lookupAt(arena, dict, sentence, pos, boundaries, &lat, &da_buf);
         connectNodes(dict, pos, right_head, &lat);
     }
 
     // EOS node
-    const eos_idx = lat.nodes.items.len;
-    try lat.nodes.append(alloc, .{
-        .surface_start = len,
-        .length = 0,
-        .rlength = 0,
+    const eos_idx: u32 = @intCast(lat.nodes.items.len);
+    try lat.nodes.append(arena, .{
+        .surface_start = @intCast(len),
         .stat = .eos,
         .cost = 0,
     });
     lat.eos_idx = eos_idx;
-    lat.begin_nodes[len] = eos_idx;
 
     var p: usize = len + 1;
     while (p > 0) {
         p -= 1;
-        if (lat.end_nodes[p] != null) {
+        if (lat.end_nodes[p] != NONE) {
             connectNodes(dict, p, eos_idx, &lat);
             break;
         }
     }
 
     // Backtrack best path from EOS to BOS
-    var cur: ?usize = eos_idx;
-    while (cur) |c_idx| {
-        const prev_opt = lat.nodes.items[c_idx].prev;
-        if (prev_opt) |p_idx| {
-            lat.nodes.items[p_idx].next = c_idx;
+    var cur: u32 = eos_idx;
+    while (cur != NONE) {
+        const prev_idx = lat.nodes.items[cur].prev;
+        if (prev_idx != NONE) {
+            lat.nodes.items[prev_idx].next = cur;
         }
-        cur = prev_opt;
+        cur = prev_idx;
     }
 
     return lat;
 }
 
-fn isValidPartialNode(boundaries: ?[]const BoundaryConstraint, end_pos: usize) bool {
+inline fn isValidPartialNode(boundaries: ?[]const BoundaryConstraint, end_pos: usize) bool {
     const b = boundaries orelse return true;
     return b[end_pos] != .inside_token;
 }
 
-fn hasUserDictNodeOfLength(lat: *const Lattice, head: ?usize, length: usize) bool {
+fn hasUserDictNodeOfLength(lat: *const Lattice, head: u32, length: u32) bool {
     var cur = head;
-    while (cur) |idx| {
-        const nd = lat.nodes.items[idx];
+    while (cur != NONE) {
+        const nd = &lat.nodes.items[cur];
         if (nd.dictionary_index != 0 and nd.dictionary_index != NO_DICTIONARY_INDEX and nd.length == length) {
             return true;
         }
@@ -290,7 +325,7 @@ fn hasUserDictNodeOfLength(lat: *const Lattice, head: ?usize, length: usize) boo
 }
 
 fn addUnknownNodes(
-    alloc: Allocator,
+    arena: Allocator,
     dict: *const Dictionary,
     cinfo: CharInfo,
     begin: usize,
@@ -298,19 +333,19 @@ fn addUnknownNodes(
     begin3: usize,
     boundaries: ?[]const BoundaryConstraint,
     lat: *Lattice,
-    result_head: *?usize,
-) !void {
-    const seg_len = begin3 - begin2;
+    result_head: *u32,
+) Allocator.Error!void {
+    const seg_len: u32 = @intCast(begin3 - begin2);
     if (hasUserDictNodeOfLength(lat, result_head.*, seg_len)) return;
     if (cinfo.default_type >= dict.unk_tokens.len) return;
     const toks = dict.unk_tokens[cinfo.default_type];
     for (toks) |tok| {
         if (!isValidPartialNode(boundaries, begin3)) continue;
-        const idx = lat.nodes.items.len;
-        try lat.nodes.append(alloc, .{
-            .surface_start = begin2,
+        const idx: u32 = @intCast(lat.nodes.items.len);
+        try lat.nodes.append(arena, .{
+            .surface_start = @intCast(begin2),
             .length = seg_len,
-            .rlength = begin3 - begin,
+            .rlength = @intCast(begin3 - begin),
             .lc_attr = tok.lc_attr,
             .rc_attr = tok.rc_attr,
             .pos_id = tok.pos_id,
@@ -325,14 +360,14 @@ fn addUnknownNodes(
 }
 
 fn lookupAt(
-    alloc: Allocator,
+    arena: Allocator,
     dict: *const Dictionary,
     sentence: []const u8,
     begin: usize,
     boundaries: ?[]const BoundaryConstraint,
     lat: *Lattice,
     da_buf: *[512]dict_mod.PrefixMatch,
-) !?usize {
+) Allocator.Error!u32 {
     var end = @min(sentence.len, begin + 65535);
     if (boundaries) |b| {
         var n = begin + 1;
@@ -350,11 +385,10 @@ fn lookupAt(
     const skip = dict.char_prop.seekToOtherType(sentence[begin..end], dict.space_info, &cinfo, &mblen, &clen);
     const begin2 = begin + skip;
     if (begin2 >= end) {
-        // Only spaces up to end: emit single space unknown/known fallback from `begin`
-        return null;
+        return NONE;
     }
 
-    var result_head: ?usize = null;
+    var result_head: u32 = NONE;
 
     // Search system dict (0) then user dicts (1..N) in exact MeCab order
     const ndics = dict.totalDictCount();
@@ -367,11 +401,11 @@ fn lookupAt(
             for (toks) |tok| {
                 const node_end = begin2 + m.length;
                 if (!isValidPartialNode(boundaries, node_end)) continue;
-                const idx = lat.nodes.items.len;
-                try lat.nodes.append(alloc, .{
-                    .surface_start = begin2,
-                    .length = m.length,
-                    .rlength = (begin2 - begin) + m.length,
+                const idx: u32 = @intCast(lat.nodes.items.len);
+                try lat.nodes.append(arena, .{
+                    .surface_start = @intCast(begin2),
+                    .length = @intCast(m.length),
+                    .rlength = @intCast((begin2 - begin) + m.length),
                     .lc_attr = tok.lc_attr,
                     .rc_attr = tok.rc_attr,
                     .pos_id = tok.pos_id,
@@ -386,7 +420,7 @@ fn lookupAt(
         }
     }
 
-    if (result_head != null and cinfo.invoke == 0) {
+    if (result_head != NONE and cinfo.invoke == 0) {
         return result_head;
     }
 
@@ -394,8 +428,8 @@ fn lookupAt(
     var group_begin3: usize = 0;
 
     if (begin3 > end) {
-        try addUnknownNodes(alloc, dict, cinfo, begin, begin2, end, boundaries, lat, &result_head);
-        if (result_head != null) return result_head;
+        try addUnknownNodes(arena, dict, cinfo, begin, begin2, end, boundaries, lat, &result_head);
+        if (result_head != NONE) return result_head;
     }
 
     if (cinfo.group != 0) {
@@ -404,7 +438,7 @@ fn lookupAt(
         const adv = dict.char_prop.seekToOtherType(sentence[begin3..end], cinfo, &fail, &mblen, &clen);
         begin3 = begin3 + adv;
         if (clen <= DEFAULT_MAX_GROUPING_SIZE) {
-            try addUnknownNodes(alloc, dict, cinfo, begin, begin2, begin3, boundaries, lat, &result_head);
+            try addUnknownNodes(arena, dict, cinfo, begin, begin2, begin3, boundaries, lat, &result_head);
         }
         group_begin3 = begin3;
         begin3 = tmp;
@@ -414,49 +448,51 @@ fn lookupAt(
     while (i <= cinfo.length) : (i += 1) {
         if (begin3 > end) break;
         if (begin3 == group_begin3) continue;
-        try addUnknownNodes(alloc, dict, cinfo, begin, begin2, begin3, boundaries, lat, &result_head);
+        try addUnknownNodes(arena, dict, cinfo, begin, begin2, begin3, boundaries, lat, &result_head);
         if (begin3 >= end) break;
         const next_ci = dict.char_prop.getCharInfo(sentence[begin3..end], &mblen);
         if (!cinfo.isKindOf(next_ci)) break;
         begin3 += mblen;
     }
 
-    if (result_head == null) {
-        try addUnknownNodes(alloc, dict, cinfo, begin, begin2, @min(begin3, end), boundaries, lat, &result_head);
+    if (result_head == NONE) {
+        try addUnknownNodes(arena, dict, cinfo, begin, begin2, @min(begin3, end), boundaries, lat, &result_head);
     }
 
     return result_head;
 }
 
-fn connectNodes(dict: *const Dictionary, pos: usize, right_head: ?usize, lat: *Lattice) void {
-    var r_opt = right_head;
-    while (r_opt) |r_idx| {
-        const r_lc = lat.nodes.items[r_idx].lc_attr;
-        const r_wcost: i64 = lat.nodes.items[r_idx].wcost;
+fn connectNodes(dict: *const Dictionary, pos: usize, right_head: u32, lat: *Lattice) void {
+    const nodes = lat.nodes.items;
+    const l_head = lat.end_nodes[pos];
+    var r_idx = right_head;
+    while (r_idx != NONE) {
+        const r_node = &nodes[r_idx];
+        const r_lc = r_node.lc_attr;
+        const r_wcost: i64 = r_node.wcost;
         var best_cost: i64 = 2147483647;
-        var best_node: ?usize = null;
+        var best_node: u32 = NONE;
 
-        var l_opt = lat.end_nodes[pos];
-        while (l_opt) |l_idx| {
-            const l_node = lat.nodes.items[l_idx];
-            const lcost: i64 = @as(i64, dict.matrix.transitionCost(l_node.rc_attr, r_lc)) + r_wcost;
-            const cost = l_node.cost + lcost;
+        var l_idx = l_head;
+        while (l_idx != NONE) {
+            const l_node = &nodes[l_idx];
+            const cost = l_node.cost + @as(i64, dict.matrix.transitionCost(l_node.rc_attr, r_lc)) + r_wcost;
             if (cost < best_cost) {
                 best_cost = cost;
                 best_node = l_idx;
             }
-            l_opt = l_node.enext;
+            l_idx = l_node.enext;
         }
 
-        lat.nodes.items[r_idx].prev = best_node;
-        lat.nodes.items[r_idx].next = null;
-        lat.nodes.items[r_idx].cost = best_cost;
+        r_node.prev = best_node;
+        r_node.next = NONE;
+        r_node.cost = best_cost;
 
-        const x = pos + lat.nodes.items[r_idx].rlength;
-        lat.nodes.items[r_idx].enext = lat.end_nodes[x];
+        const x = pos + r_node.rlength;
+        r_node.enext = lat.end_nodes[x];
         lat.end_nodes[x] = r_idx;
 
-        r_opt = lat.nodes.items[r_idx].bnext;
+        r_idx = r_node.bnext;
     }
 }
 
@@ -503,14 +539,15 @@ fn hyphenLengthAt(s: []const u8, pos: usize, ends_at_pos: bool) usize {
     return 0;
 }
 
-fn isNumeralNode(nd: LatticeNode) bool {
+inline fn isNumeralNode(nd: LatticeNode) bool {
     return std.mem.startsWith(u8, nd.feature, "名詞,数,");
 }
 
 fn isKanjiNumeralWord(s: []const u8, nd: LatticeNode) bool {
     if (nd.length == 0 or nd.length % 3 != 0) return false;
-    var p = nd.surface_start;
-    while (p < nd.surface_start + nd.length) : (p += 3) {
+    var p: usize = nd.surface_start;
+    const end_p: usize = p + nd.length;
+    while (p < end_p) : (p += 3) {
         if (!startsWithKanjiNumeral(s, p, false)) return false;
     }
     return true;
@@ -556,27 +593,25 @@ fn hasNumeralPronunciationPrefix(s: []const u8, nd: LatticeNode) bool {
     return false;
 }
 
-fn parseLatticeWithNumeralBoundaries(alloc: Allocator, dict: *const Dictionary, sentence: []const u8) !Lattice {
-    var lat = try buildLattice(alloc, dict, sentence, null);
-    errdefer lat.deinit(alloc);
+fn parseLatticeWithNumeralBoundaries(arena: Allocator, dict: *const Dictionary, sentence: []const u8) Allocator.Error!Lattice {
+    const lat = try buildLattice(arena, dict, sentence, null);
 
     var b_positions: std.ArrayList(usize) = .empty;
-    defer b_positions.deinit(alloc);
 
     // 1. Collect kanji numeral junction boundaries
     var prev_opt: ?LatticeNode = null;
     var chain_begin: usize = 0;
     var cur = lat.nodes.items[lat.bos_idx].next;
-    while (cur) |idx| {
-        const nd = lat.nodes.items[idx];
+    while (cur != NONE) {
+        const nd = lat.nodes.items[cur];
         cur = nd.next;
         if (nd.stat == .bos or nd.stat == .eos) {
             prev_opt = null;
             continue;
         }
-        const pos = nd.surface_start;
+        const pos: usize = nd.surface_start;
         if (prev_opt) |prev| {
-            if (prev.surface_start + prev.length == pos) {
+            if (@as(usize, prev.surface_start) + prev.length == pos) {
                 const is_junction = isKanjiNumeralWord(sentence, prev) and
                     startsWithKanjiNumeral(sentence, pos, false) and
                     ((isNumeralNode(prev) and nd.length > 3) or
@@ -586,14 +621,14 @@ fn parseLatticeWithNumeralBoundaries(alloc: Allocator, dict: *const Dictionary, 
                     while (end < pos + nd.length and startsWithKanjiNumeral(sentence, end, false)) : (end += 3) {}
                     var bpos = chain_begin;
                     while (bpos <= end) : (bpos += 3) {
-                        try b_positions.append(alloc, bpos);
+                        try b_positions.append(arena, bpos);
                     }
                 }
             }
         }
         if (isKanjiNumeralWord(sentence, nd)) {
             const starts_new = if (prev_opt) |prev|
-                prev.surface_start + prev.length != pos or !isKanjiNumeralWord(sentence, prev)
+                @as(usize, prev.surface_start) + prev.length != pos or !isKanjiNumeralWord(sentence, prev)
             else
                 true;
             if (starts_new) chain_begin = pos;
@@ -620,7 +655,7 @@ fn parseLatticeWithNumeralBoundaries(alloc: Allocator, dict: *const Dictionary, 
         if (is_linked) {
             var bpos = begin;
             while (bpos <= end) : (bpos += 3) {
-                try b_positions.append(alloc, bpos);
+                try b_positions.append(arena, bpos);
             }
         }
         pos = end;
@@ -631,20 +666,20 @@ fn parseLatticeWithNumeralBoundaries(alloc: Allocator, dict: *const Dictionary, 
     // Filter out boundaries inside user dictionary entries (matches mecab.cpp lines 360-383)
     std.mem.sort(usize, b_positions.items, {}, std.sort.asc(usize));
     var kept: usize = 0;
-    var node_cur: ?usize = lat.bos_idx;
+    var node_cur: u32 = lat.bos_idx;
     for (b_positions.items) |bpos| {
-        while (node_cur) |n_idx| {
-            const nd = lat.nodes.items[n_idx];
-            if (nd.stat == .bos or (nd.stat != .eos and nd.surface_start + nd.length <= bpos)) {
+        while (node_cur != NONE) {
+            const nd = lat.nodes.items[node_cur];
+            if (nd.stat == .bos or (nd.stat != .eos and @as(usize, nd.surface_start) + nd.length <= bpos)) {
                 node_cur = nd.next;
             } else {
                 break;
             }
         }
-        if (node_cur) |n_idx| {
-            const nd = lat.nodes.items[n_idx];
+        if (node_cur != NONE) {
+            const nd = lat.nodes.items[node_cur];
             if (nd.stat != .eos and nd.dictionary_index != 0 and nd.dictionary_index != NO_DICTIONARY_INDEX) {
-                const begin = nd.surface_start;
+                const begin: usize = nd.surface_start;
                 const split_mid = begin >= 3 and
                     startsWithKanjiNumeral(sentence, begin - 3, false) and
                     startsWithKanjiNumeral(sentence, begin, false) and
@@ -659,8 +694,7 @@ fn parseLatticeWithNumeralBoundaries(alloc: Allocator, dict: *const Dictionary, 
     if (kept == 0) return lat;
 
     // Re-parse with boundary constraints
-    const constraints = try alloc.alloc(BoundaryConstraint, sentence.len + 1);
-    defer alloc.free(constraints);
+    const constraints = try arena.alloc(BoundaryConstraint, sentence.len + 1);
     @memset(constraints, .any);
     constraints[0] = .token_boundary;
     constraints[sentence.len] = .token_boundary;
@@ -668,15 +702,14 @@ fn parseLatticeWithNumeralBoundaries(alloc: Allocator, dict: *const Dictionary, 
         if (bpos <= sentence.len) constraints[bpos] = .token_boundary;
     }
 
-    lat.deinit(alloc);
-    return buildLattice(alloc, dict, sentence, constraints);
+    return buildLattice(arena, dict, sentence, constraints);
 }
 
 // ---------------------------------------------------------------------------
-// Public MeCab APIs (`runMecab`, `runMecabDetailed`, `runMecabNBest`)
+// Internal arena-backed MeCab runners + public packed-result APIs
 
-fn buildByteToCharOffsets(alloc: Allocator, s: []const u8) ![]usize {
-    const map = try alloc.alloc(usize, s.len + 1);
+fn buildByteToCharOffsets(arena: Allocator, s: []const u8) Allocator.Error![]usize {
+    const map = try arena.alloc(usize, s.len + 1);
     var byte_idx: usize = 0;
     var char_idx: usize = 0;
     while (byte_idx < s.len) {
@@ -700,7 +733,6 @@ fn isAlnumCp(cp: u21) bool {
     if (cp >= 0xFF41 and cp <= 0xFF5A) return true; // ａ-ｚ
     if (unicode.isHiraganaCp(cp) or unicode.isKatakanaCp(cp) or unicode.isKanjiCp(cp)) return true;
     if (cp == 0x30FC or cp == 0x3005) return true; // ー, 々
-    // Greek & Cyrillic letters
     if ((cp >= 0x0370 and cp <= 0x03FF) or (cp >= 0x0400 and cp <= 0x04FF)) return true;
     return false;
 }
@@ -714,11 +746,11 @@ fn allNonAlnum(s: []const u8) bool {
     return true;
 }
 
-fn containsPauseSymbolForExpansion(s: []const u8) bool {
+inline fn containsPauseSymbolForExpansion(s: []const u8) bool {
     return std.mem.indexOf(u8, s, "！") != null or std.mem.indexOf(u8, s, "？") != null;
 }
 
-fn countCommas(s: []const u8) usize {
+inline fn countCommas(s: []const u8) usize {
     var n: usize = 0;
     for (s) |c| {
         if (c == ',') n += 1;
@@ -726,91 +758,83 @@ fn countCommas(s: []const u8) usize {
     return n;
 }
 
+fn joinSurfaceFeature(arena: Allocator, surface: []const u8, feature_csv: []const u8) Allocator.Error![]u8 {
+    const out = try arena.alloc(u8, surface.len + 1 + feature_csv.len);
+    @memcpy(out[0..surface.len], surface);
+    out[surface.len] = ',';
+    @memcpy(out[surface.len + 1 ..], feature_csv);
+    return out;
+}
+
 fn appendExpandedSymbolFeatures(
-    alloc: Allocator,
-    out: *std.ArrayList([]u8),
+    arena: Allocator,
+    out: *std.ArrayList([]const u8),
     surface: []const u8,
     feature_csv: []const u8,
-) !void {
-    const num_cols = countCommas(feature_csv) + 2; // +1 for surface +1 for count
+) Allocator.Error!void {
+    const num_cols = countCommas(feature_csv) + 2;
     const is_unk_sym_chunk = num_cols == 8 and
         unicode.countCodepoints(surface) > 1 and
         allNonAlnum(surface) and
         containsPauseSymbolForExpansion(surface);
     if (!is_unk_sym_chunk) {
-        const full = try std.fmt.allocPrint(alloc, "{s},{s}", .{ surface, feature_csv });
-        try out.append(alloc, full);
+        try out.append(arena, try joinSurfaceFeature(arena, surface, feature_csv));
         return;
     }
     var i: usize = 0;
     while (i < surface.len) {
         const cur = unicode.nextCp(surface, &i);
         const feat = if (symbols.lookupKnownSymbol(cur.cp)) |ks| ks.feature else feature_csv;
-        const full = try std.fmt.allocPrint(alloc, "{s},{s}", .{ cur.slice, feat });
-        try out.append(alloc, full);
+        try out.append(arena, try joinSurfaceFeature(arena, cur.slice, feat));
     }
 }
 
 fn appendExpandedSymbolMorphs(
-    alloc: Allocator,
+    arena: Allocator,
     out: *std.ArrayList(types.MeCabMorph),
     base: types.MeCabMorph,
-) !void {
+) Allocator.Error!void {
     const should_split = base.is_unknown and
         unicode.countCodepoints(base.surface) > 1 and
         allNonAlnum(base.surface);
     if (!should_split) {
-        try out.append(alloc, base);
+        try out.append(arena, base);
         return;
     }
-    var b = base;
-    defer b.deinit(alloc);
 
     var i: usize = 0;
     var char_idx: usize = 0;
-    while (i < b.surface.len) : (char_idx += 1) {
-        const cur = unicode.nextCp(b.surface, &i);
+    while (i < base.surface.len) : (char_idx += 1) {
+        const cur = unicode.nextCp(base.surface, &i);
         const ks_opt = symbols.lookupKnownSymbol(cur.cp);
-        const feat = if (ks_opt) |ks| ks.feature else b.feature_csv;
-        const surf_dup = try alloc.dupe(u8, cur.slice);
-        errdefer alloc.free(surf_dup);
-        const feat_dup = try alloc.dupe(u8, feat);
-        errdefer alloc.free(feat_dup);
-
-        try out.append(alloc, .{
-            .surface = surf_dup,
-            .feature_csv = feat_dup,
-            .char_span = .{ .start = b.char_span.start + char_idx, .end = b.char_span.start + char_idx + 1 },
-            .pos_id = b.pos_id,
-            .left_id = if (ks_opt) |ks| ks.left_id else b.left_id,
-            .right_id = if (ks_opt) |ks| ks.right_id else b.right_id,
-            .word_cost = if (ks_opt) |ks| ks.word_cost else b.word_cost,
-            .link_cost = if (char_idx == 0) b.link_cost else 0,
-            .node_cost = b.node_cost,
+        const feat = if (ks_opt) |ks| ks.feature else base.feature_csv;
+        try out.append(arena, .{
+            .surface = cur.slice,
+            .feature_csv = feat,
+            .char_span = .{ .start = base.char_span.start + char_idx, .end = base.char_span.start + char_idx + 1 },
+            .pos_id = base.pos_id,
+            .left_id = if (ks_opt) |ks| ks.left_id else base.left_id,
+            .right_id = if (ks_opt) |ks| ks.right_id else base.right_id,
+            .word_cost = if (ks_opt) |ks| ks.word_cost else base.word_cost,
+            .link_cost = if (char_idx == 0) base.link_cost else 0,
+            .node_cost = base.node_cost,
             .is_unknown = ks_opt == null,
             .is_ignored = std.mem.indexOf(u8, feat, "記号,空白") != null,
-            .dictionary_index = if (ks_opt != null) 0 else b.dictionary_index,
+            .dictionary_index = if (ks_opt != null) 0 else base.dictionary_index,
         });
     }
 }
 
-fn markNumeralSpaceBoundaries(alloc: Allocator, raw_features: *std.ArrayList([]u8)) !void {
-    var out: std.ArrayList([]u8) = .empty;
-    errdefer {
-        for (out.items) |f| alloc.free(f);
-        out.deinit(alloc);
-    }
-
+fn markNumeralSpaceBoundaries(arena: Allocator, raw_features: *std.ArrayList([]const u8)) Allocator.Error!void {
+    var dst: usize = 0;
     var prev_was_number = false;
     var number_space = false;
 
     for (raw_features.items) |feat| {
         if (std.mem.indexOf(u8, feat, "記号,空白") != null) {
             number_space = prev_was_number;
-            alloc.free(feat);
             continue;
         }
-        // Check if columns[1..3] == ["名詞", "数"]
         var it = std.mem.splitScalar(u8, feat, ',');
         _ = it.next(); // surface
         const c1 = it.next() orelse "";
@@ -821,89 +845,83 @@ fn markNumeralSpaceBoundaries(alloc: Allocator, raw_features: *std.ArrayList([]u
         if (number_space and is_number) {
             const num_cols = countCommas(feat) + 1;
             if (num_cols == 12) {
-                const updated = try std.fmt.allocPrint(alloc, "{s},0", .{feat});
-                alloc.free(feat);
+                const updated = try arena.alloc(u8, feat.len + 2);
+                @memcpy(updated[0..feat.len], feat);
+                updated[feat.len] = ',';
+                updated[feat.len + 1] = '0';
                 item = updated;
             } else if (num_cols > 12) {
-                // Replace column 12 with "0"
                 var rebuilt: std.ArrayList(u8) = .empty;
-                errdefer rebuilt.deinit(alloc);
                 var col_it = std.mem.splitScalar(u8, feat, ',');
                 var ci: usize = 0;
                 while (col_it.next()) |col| : (ci += 1) {
-                    if (ci > 0) try rebuilt.append(alloc, ',');
+                    if (ci > 0) try rebuilt.append(arena, ',');
                     if (ci == 12) {
-                        try rebuilt.append(alloc, '0');
+                        try rebuilt.append(arena, '0');
                     } else {
-                        try rebuilt.appendSlice(alloc, col);
+                        try rebuilt.appendSlice(arena, col);
                     }
                 }
-                alloc.free(feat);
-                item = try rebuilt.toOwnedSlice(alloc);
+                item = rebuilt.items;
             }
         }
-        try out.append(alloc, item);
+        raw_features.items[dst] = item;
+        dst += 1;
         prev_was_number = is_number;
         number_space = false;
     }
 
-    raw_features.deinit(alloc);
-    raw_features.* = out;
+    raw_features.items.len = dst;
 }
 
-pub const DetailedMecabResult = struct {
-    /// Filtered `surface,pos,...` CSV strings (excluding `記号,空白`).
-    features: [][]u8,
-    /// Detailed morphemes (including `記号,空白`, symbol-split, with spans & costs).
+pub const ArenaDetailedMecab = struct {
+    features: [][]const u8,
     morphs: []types.MeCabMorph,
-
-    pub fn deinit(self: *DetailedMecabResult, alloc: Allocator) void {
-        types.freeStrings(alloc, self.features);
-        types.freeMeCabMorphs(alloc, self.morphs);
-        self.* = undefined;
-    }
 };
 
-pub fn runMecabDetailed(alloc: Allocator, dict: *const Dictionary, raw_text: []const u8) !DetailedMecabResult {
-    const sentence = try text2mecab.normalizeForMecab(alloc, raw_text);
-    defer alloc.free(sentence);
+/// Fast internal MeCab runner allocated in `arena`. Skips `MeCabMorph` and `byte_to_char` construction.
+pub fn runMecabArena(arena: Allocator, dict: *const Dictionary, raw_text: []const u8) Allocator.Error![][]const u8 {
+    const sentence = try text2mecab.normalizeForMecab(arena, raw_text);
+    if (sentence.len == 0) return &.{};
 
-    if (sentence.len == 0) {
-        return .{
-            .features = try alloc.alloc([]u8, 0),
-            .morphs = try alloc.alloc(types.MeCabMorph, 0),
-        };
+    const lat = try parseLatticeWithNumeralBoundaries(arena, dict, sentence);
+
+    var features: std.ArrayList([]const u8) = .empty;
+    var cur = lat.nodes.items[lat.bos_idx].next;
+    while (cur != NONE) {
+        const nd = lat.nodes.items[cur];
+        cur = nd.next;
+        if (nd.stat == .bos or nd.stat == .eos) continue;
+        const surf = sentence[nd.surface_start .. nd.surface_start + nd.length];
+        try appendExpandedSymbolFeatures(arena, &features, surf, nd.feature);
     }
 
-    var lat = try parseLatticeWithNumeralBoundaries(alloc, dict, sentence);
-    defer lat.deinit(alloc);
+    try markNumeralSpaceBoundaries(arena, &features);
+    return features.items;
+}
 
-    const byte_to_char = try buildByteToCharOffsets(alloc, sentence);
-    defer alloc.free(byte_to_char);
+/// Detailed internal MeCab runner allocated in `arena` (includes `MeCabMorph` spans and costs).
+pub fn runMecabDetailedArena(arena: Allocator, dict: *const Dictionary, raw_text: []const u8) Allocator.Error!ArenaDetailedMecab {
+    const sentence = try text2mecab.normalizeForMecab(arena, raw_text);
+    if (sentence.len == 0) return .{ .features = &.{}, .morphs = &.{} };
 
-    var features: std.ArrayList([]u8) = .empty;
-    errdefer {
-        for (features.items) |f| alloc.free(f);
-        features.deinit(alloc);
-    }
+    const lat = try parseLatticeWithNumeralBoundaries(arena, dict, sentence);
+    const byte_to_char = try buildByteToCharOffsets(arena, sentence);
 
+    var features: std.ArrayList([]const u8) = .empty;
     var morphs: std.ArrayList(types.MeCabMorph) = .empty;
-    errdefer {
-        for (morphs.items) |*m| m.deinit(alloc);
-        morphs.deinit(alloc);
-    }
 
     var cur = lat.nodes.items[lat.bos_idx].next;
-    while (cur) |idx| {
-        const nd = lat.nodes.items[idx];
+    while (cur != NONE) {
+        const nd = lat.nodes.items[cur];
         cur = nd.next;
         if (nd.stat == .bos or nd.stat == .eos) continue;
 
         const surf = sentence[nd.surface_start .. nd.surface_start + nd.length];
-        try appendExpandedSymbolFeatures(alloc, &features, surf, nd.feature);
+        try appendExpandedSymbolFeatures(arena, &features, surf, nd.feature);
 
-        const link_cost: i64 = if (nd.prev) |p_idx|
-            nd.cost - lat.nodes.items[p_idx].cost
+        const link_cost: i64 = if (nd.prev != NONE)
+            nd.cost - lat.nodes.items[nd.prev].cost
         else
             nd.cost;
         const span = types.CharSpan{
@@ -911,9 +929,9 @@ pub fn runMecabDetailed(alloc: Allocator, dict: *const Dictionary, raw_text: []c
             .end = byte_to_char[nd.surface_start + nd.length],
         };
 
-        const m = types.MeCabMorph{
-            .surface = try alloc.dupe(u8, surf),
-            .feature_csv = try alloc.dupe(u8, nd.feature),
+        try appendExpandedSymbolMorphs(arena, &morphs, .{
+            .surface = surf,
+            .feature_csv = nd.feature,
             .char_span = span,
             .pos_id = nd.pos_id,
             .left_id = nd.lc_attr,
@@ -924,61 +942,53 @@ pub fn runMecabDetailed(alloc: Allocator, dict: *const Dictionary, raw_text: []c
             .is_unknown = nd.stat == .unk,
             .is_ignored = std.mem.indexOf(u8, nd.feature, "記号,空白") != null,
             .dictionary_index = nd.dictionary_index,
-        };
-        try appendExpandedSymbolMorphs(alloc, &morphs, m);
+        });
     }
 
-    try markNumeralSpaceBoundaries(alloc, &features);
-
+    try markNumeralSpaceBoundaries(arena, &features);
     return .{
-        .features = try features.toOwnedSlice(alloc),
-        .morphs = try morphs.toOwnedSlice(alloc),
+        .features = features.items,
+        .morphs = morphs.items,
     };
 }
 
-pub fn runMecab(alloc: Allocator, dict: *const Dictionary, raw_text: []const u8) ![][]u8 {
-    const det = try runMecabDetailed(alloc, dict, raw_text);
-    types.freeMeCabMorphs(alloc, det.morphs);
-    return det.features;
+/// Public MeCab tokenization returning a compact packed `StringList`.
+pub fn runMecab(alloc: Allocator, dict: *const Dictionary, raw_text: []const u8) Allocator.Error!types.StringList {
+    var scratch = types.ScratchArena(16384).init(alloc);
+    defer scratch.deinit();
+
+    const feats = try runMecabArena(scratch.allocator(), dict, raw_text);
+    return types.StringList.pack(alloc, feats);
 }
 
-/// Candidate node info for external reading selectors (e.g. `modify_kanji_yomi` / `tsqyomi`).
-pub const CandidateNode = struct {
-    surface: []u8,
-    feature_csv: []u8,
-    char_span: types.CharSpan,
-    word_cost: i16,
-    is_unknown: bool,
-    dictionary_index: u8,
+/// Public detailed MeCab tokenization returning a compact packed `DetailedMecabResult`.
+pub fn runMecabDetailed(alloc: Allocator, dict: *const Dictionary, raw_text: []const u8) Allocator.Error!types.DetailedMecabResult {
+    var scratch = types.ScratchArena(16384).init(alloc);
+    defer scratch.deinit();
 
-    pub fn deinit(self: *CandidateNode, alloc: Allocator) void {
-        alloc.free(self.surface);
-        alloc.free(self.feature_csv);
-    }
-};
+    const det = try runMecabDetailedArena(scratch.allocator(), dict, raw_text);
+    return types.DetailedMecabResult.pack(alloc, det.features, det.morphs);
+}
 
-/// Enumerate all lattice nodes covering `[span_start, span_end)` in MeCab-normalized text.
-pub fn collectCandidates(alloc: Allocator, dict: *const Dictionary, raw_text: []const u8) ![]CandidateNode {
-    const sentence = try text2mecab.normalizeForMecab(alloc, raw_text);
-    defer alloc.free(sentence);
-    if (sentence.len == 0) return alloc.alloc(CandidateNode, 0);
+/// Enumerate all lattice candidate nodes for external reading selectors (e.g., `tsqyomi`).
+pub fn collectCandidates(alloc: Allocator, dict: *const Dictionary, raw_text: []const u8) Allocator.Error!types.CandidateList {
+    var scratch = types.ScratchArena(16384).init(alloc);
+    defer scratch.deinit();
+    const a = scratch.allocator();
 
-    var lat = try buildLattice(alloc, dict, sentence, null);
-    defer lat.deinit(alloc);
+    const sentence = try text2mecab.normalizeForMecab(a, raw_text);
+    if (sentence.len == 0) return .empty;
 
-    const byte_to_char = try buildByteToCharOffsets(alloc, sentence);
-    defer alloc.free(byte_to_char);
+    const lat = try buildLattice(a, dict, sentence, null);
+    const byte_to_char = try buildByteToCharOffsets(a, sentence);
 
-    var out: std.ArrayList(CandidateNode) = .empty;
-    errdefer {
-        for (out.items) |*c| c.deinit(alloc);
-        out.deinit(alloc);
-    }
+    var out: std.ArrayList(types.CandidateNode) = .empty;
+    try out.ensureTotalCapacity(a, lat.nodes.items.len);
     for (lat.nodes.items) |nd| {
         if (nd.stat == .bos or nd.stat == .eos) continue;
-        try out.append(alloc, .{
-            .surface = try alloc.dupe(u8, sentence[nd.surface_start .. nd.surface_start + nd.length]),
-            .feature_csv = try alloc.dupe(u8, nd.feature),
+        out.appendAssumeCapacity(.{
+            .surface = sentence[nd.surface_start .. nd.surface_start + nd.length],
+            .feature_csv = nd.feature,
             .char_span = .{
                 .start = byte_to_char[nd.surface_start],
                 .end = byte_to_char[nd.surface_start + nd.length],
@@ -988,16 +998,16 @@ pub fn collectCandidates(alloc: Allocator, dict: *const Dictionary, raw_text: []
             .dictionary_index = nd.dictionary_index,
         });
     }
-    return out.toOwnedSlice(alloc);
+    return types.CandidateList.pack(alloc, out.items);
 }
 
 test "mecab: mini_dic opens and tokenizes Japanese text with zero leaks" {
     const a = std.testing.allocator;
-    var dict = try Dictionary.open(a, "tests/mini_dic", &.{});
+    var dict = try Dictionary.open(a, "tests/mini_dic", .{});
     defer dict.deinit();
 
     var det = try runMecabDetailed(a, &dict, "今日は良い天気ですね。");
-    defer det.deinit(a);
+    defer det.deinit();
 
     try std.testing.expectEqual(@as(usize, 7), det.features.len);
     try std.testing.expectEqualStrings("今日", det.morphs[0].surface);
@@ -1007,4 +1017,11 @@ test "mecab: mini_dic opens and tokenizes Japanese text with zero leaks" {
     try std.testing.expectEqualStrings("です", det.morphs[4].surface);
     try std.testing.expectEqualStrings("ね", det.morphs[5].surface);
     try std.testing.expectEqualStrings("。", det.morphs[6].surface);
+
+    var fast = try runMecab(a, &dict, "今日は良い天気ですね。");
+    defer fast.deinit();
+    try std.testing.expectEqual(det.features.len, fast.items.len);
+    for (det.features, fast.items) |expected, actual| {
+        try std.testing.expectEqualStrings(expected, actual);
+    }
 }

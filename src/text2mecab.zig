@@ -9,208 +9,111 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-const ConvRule = struct {
-    from: []const u8,
-    to: []const u8,
-};
-
 // ASCII printable 0x20..0x7E mapped identically to `text2mecab_rule_utf_8.h`.
 const ascii_map = [95][]const u8{
-    "　",
-    "！",
-    "”",
-    "＃",
-    "＄",
-    "％",
-    "＆",
-    "’",
-    "（",
-    "）",
-    "＊",
-    "＋",
-    "，",
-    "−",
-    "．",
-    "／",
-    "０",
-    "１",
-    "２",
-    "３",
-    "４",
-    "５",
-    "６",
-    "７",
-    "８",
-    "９",
-    "：",
-    "；",
-    "＜",
-    "＝",
-    "＞",
-    "？",
-    "＠",
-    "Ａ",
-    "Ｂ",
-    "Ｃ",
-    "Ｄ",
-    "Ｅ",
-    "Ｆ",
-    "Ｇ",
-    "Ｈ",
-    "Ｉ",
-    "Ｊ",
-    "Ｋ",
-    "Ｌ",
-    "Ｍ",
-    "Ｎ",
-    "Ｏ",
-    "Ｐ",
-    "Ｑ",
-    "Ｒ",
-    "Ｓ",
-    "Ｔ",
-    "Ｕ",
-    "Ｖ",
-    "Ｗ",
-    "Ｘ",
-    "Ｙ",
-    "Ｚ",
-    "［",
-    "￥",
-    "］",
-    "＾",
-    "＿",
-    "‘",
-    "ａ",
-    "ｂ",
-    "ｃ",
-    "ｄ",
-    "ｅ",
-    "ｆ",
-    "ｇ",
-    "ｈ",
-    "ｉ",
-    "ｊ",
-    "ｋ",
-    "ｌ",
-    "ｍ",
-    "ｎ",
-    "ｏ",
-    "ｐ",
-    "ｑ",
-    "ｒ",
-    "ｓ",
-    "ｔ",
-    "ｕ",
-    "ｖ",
-    "ｗ",
-    "ｘ",
-    "ｙ",
-    "ｚ",
-    "｛",
-    "｜",
-    "｝",
-    "〜",
+    "　", "！", "”", "＃", "＄", "％", "＆", "’", "（", "）",
+    "＊", "＋", "，", "−", "．", "／", "０", "１", "２", "３",
+    "４", "５", "６", "７", "８", "９", "：", "；", "＜", "＝",
+    "＞", "？", "＠", "Ａ", "Ｂ", "Ｃ", "Ｄ", "Ｅ", "Ｆ", "Ｇ",
+    "Ｈ", "Ｉ", "Ｊ", "Ｋ", "Ｌ", "Ｍ", "Ｎ", "Ｏ", "Ｐ", "Ｑ",
+    "Ｒ", "Ｓ", "Ｔ", "Ｕ", "Ｖ", "Ｗ", "Ｘ", "Ｙ", "Ｚ", "［",
+    "￥", "］", "＾", "＿", "‘", "ａ", "ｂ", "ｃ", "ｄ", "ｅ",
+    "ｆ", "ｇ", "ｈ", "ｉ", "ｊ", "ｋ", "ｌ", "ｍ", "ｎ", "ｏ",
+    "ｐ", "ｑ", "ｒ", "ｓ", "ｔ", "ｕ", "ｖ", "ｗ", "ｘ", "ｙ",
+    "ｚ", "｛", "｜", "｝", "〜",
 };
 
-const hw_conv_rules = [_]ConvRule{
-    // Two-character halfwidth voiced/semi-voiced combinations (must precede single-char rules)
-    .{ .from = "ｳﾞ", .to = "ヴ" },
-    .{ .from = "ｶﾞ", .to = "ガ" },
-    .{ .from = "ｷﾞ", .to = "ギ" },
-    .{ .from = "ｸﾞ", .to = "グ" },
-    .{ .from = "ｹﾞ", .to = "ゲ" },
-    .{ .from = "ｺﾞ", .to = "ゴ" },
-    .{ .from = "ｻﾞ", .to = "ザ" },
-    .{ .from = "ｼﾞ", .to = "ジ" },
-    .{ .from = "ｽﾞ", .to = "ズ" },
-    .{ .from = "ｾﾞ", .to = "ゼ" },
-    .{ .from = "ｿﾞ", .to = "ゾ" },
-    .{ .from = "ﾀﾞ", .to = "ダ" },
-    .{ .from = "ﾁﾞ", .to = "ヂ" },
-    .{ .from = "ﾂﾞ", .to = "ヅ" },
-    .{ .from = "ﾃﾞ", .to = "デ" },
-    .{ .from = "ﾄﾞ", .to = "ド" },
-    .{ .from = "ﾊﾞ", .to = "バ" },
-    .{ .from = "ﾋﾞ", .to = "ビ" },
-    .{ .from = "ﾌﾞ", .to = "ブ" },
-    .{ .from = "ﾍﾞ", .to = "ベ" },
-    .{ .from = "ﾎﾞ", .to = "ボ" },
-    .{ .from = "ﾊﾟ", .to = "パ" },
-    .{ .from = "ﾋﾟ", .to = "ピ" },
-    .{ .from = "ﾌﾟ", .to = "プ" },
-    .{ .from = "ﾍﾟ", .to = "ペ" },
-    .{ .from = "ﾎﾟ", .to = "ポ" },
-    // Single-character halfwidth katakana (U+FF61..U+FF9F)
-    .{ .from = "｡", .to = "。" },
-    .{ .from = "｢", .to = "「" },
-    .{ .from = "｣", .to = "」" },
-    .{ .from = "､", .to = "、" },
-    .{ .from = "･", .to = "・" },
-    .{ .from = "ｦ", .to = "ヲ" },
-    .{ .from = "ｧ", .to = "ァ" },
-    .{ .from = "ｨ", .to = "ィ" },
-    .{ .from = "ｩ", .to = "ゥ" },
-    .{ .from = "ｪ", .to = "ェ" },
-    .{ .from = "ｫ", .to = "ォ" },
-    .{ .from = "ｬ", .to = "ャ" },
-    .{ .from = "ｭ", .to = "ュ" },
-    .{ .from = "ｮ", .to = "ョ" },
-    .{ .from = "ｯ", .to = "ッ" },
-    .{ .from = "ｰ", .to = "ー" },
-    .{ .from = "ｱ", .to = "ア" },
-    .{ .from = "ｲ", .to = "イ" },
-    .{ .from = "ｳ", .to = "ウ" },
-    .{ .from = "ｴ", .to = "エ" },
-    .{ .from = "ｵ", .to = "オ" },
-    .{ .from = "ｶ", .to = "カ" },
-    .{ .from = "ｷ", .to = "キ" },
-    .{ .from = "ｸ", .to = "ク" },
-    .{ .from = "ｹ", .to = "ケ" },
-    .{ .from = "ｺ", .to = "コ" },
-    .{ .from = "ｻ", .to = "サ" },
-    .{ .from = "ｼ", .to = "シ" },
-    .{ .from = "ｽ", .to = "ス" },
-    .{ .from = "ｾ", .to = "セ" },
-    .{ .from = "ｿ", .to = "ソ" },
-    .{ .from = "ﾀ", .to = "タ" },
-    .{ .from = "ﾁ", .to = "チ" },
-    .{ .from = "ﾂ", .to = "ツ" },
-    .{ .from = "ﾃ", .to = "テ" },
-    .{ .from = "ﾄ", .to = "ト" },
-    .{ .from = "ﾅ", .to = "ナ" },
-    .{ .from = "ﾆ", .to = "ニ" },
-    .{ .from = "ﾇ", .to = "ヌ" },
-    .{ .from = "ﾈ", .to = "ネ" },
-    .{ .from = "ﾉ", .to = "ノ" },
-    .{ .from = "ﾊ", .to = "ハ" },
-    .{ .from = "ﾋ", .to = "ヒ" },
-    .{ .from = "ﾌ", .to = "フ" },
-    .{ .from = "ﾍ", .to = "ヘ" },
-    .{ .from = "ﾎ", .to = "ホ" },
-    .{ .from = "ﾏ", .to = "マ" },
-    .{ .from = "ﾐ", .to = "ミ" },
-    .{ .from = "ﾑ", .to = "ム" },
-    .{ .from = "ﾒ", .to = "メ" },
-    .{ .from = "ﾓ", .to = "モ" },
-    .{ .from = "ﾔ", .to = "ヤ" },
-    .{ .from = "ﾕ", .to = "ユ" },
-    .{ .from = "ﾖ", .to = "ヨ" },
-    .{ .from = "ﾗ", .to = "ラ" },
-    .{ .from = "ﾘ", .to = "リ" },
-    .{ .from = "ﾙ", .to = "ル" },
-    .{ .from = "ﾚ", .to = "レ" },
-    .{ .from = "ﾛ", .to = "ロ" },
-    .{ .from = "ﾜ", .to = "ワ" },
-    .{ .from = "ﾝ", .to = "ン" },
-    .{ .from = "ﾞ", .to = "" },
-    .{ .from = "ﾟ", .to = "" },
+const HwEntry = struct {
+    base: []const u8,
+    dakuten: ?[]const u8 = null,
+    handakuten: ?[]const u8 = null,
 };
+
+// Direct O(1) lookup table for U+FF61..U+FF9F (63 entries), matching `text2mecab_rule_utf_8.h`.
+// Note: standalone ﾞ (U+FF9E) and ﾟ (U+FF9F) map to "" (empty) in text2mecab.
+const hw_table = [63]HwEntry{
+    .{ .base = "。" }, // FF61 ｡
+    .{ .base = "「" }, // FF62 ｢
+    .{ .base = "」" }, // FF63 ｣
+    .{ .base = "、" }, // FF64 ､
+    .{ .base = "・" }, // FF65 ･
+    .{ .base = "ヲ" }, // FF66 ｦ
+    .{ .base = "ァ" }, // FF67 ｧ
+    .{ .base = "ィ" }, // FF68 ｨ
+    .{ .base = "ゥ" }, // FF69 ｩ
+    .{ .base = "ェ" }, // FF6A ｪ
+    .{ .base = "ォ" }, // FF6B ｫ
+    .{ .base = "ャ" }, // FF6C ｬ
+    .{ .base = "ュ" }, // FF6D ｭ
+    .{ .base = "ョ" }, // FF6E ｮ
+    .{ .base = "ッ" }, // FF6F ｯ
+    .{ .base = "ー" }, // FF70 ｰ
+    .{ .base = "ア" }, // FF71 ｱ
+    .{ .base = "イ" }, // FF72 ｲ
+    .{ .base = "ウ", .dakuten = "ヴ" }, // FF73 ｳ
+    .{ .base = "エ" }, // FF74 ｴ
+    .{ .base = "オ" }, // FF75 ｵ
+    .{ .base = "カ", .dakuten = "ガ" }, // FF76 ｶ
+    .{ .base = "キ", .dakuten = "ギ" }, // FF77 ｷ
+    .{ .base = "ク", .dakuten = "グ" }, // FF78 ｸ
+    .{ .base = "ケ", .dakuten = "ゲ" }, // FF79 ｹ
+    .{ .base = "コ", .dakuten = "ゴ" }, // FF7A ｺ
+    .{ .base = "サ", .dakuten = "ザ" }, // FF7B ｻ
+    .{ .base = "シ", .dakuten = "ジ" }, // FF7C ｼ
+    .{ .base = "ス", .dakuten = "ズ" }, // FF7D ｽ
+    .{ .base = "セ", .dakuten = "ゼ" }, // FF7E ｾ
+    .{ .base = "ソ", .dakuten = "ゾ" }, // FF7F ｿ
+    .{ .base = "タ", .dakuten = "ダ" }, // FF80 ﾀ
+    .{ .base = "チ", .dakuten = "ヂ" }, // FF81 ﾁ
+    .{ .base = "ツ", .dakuten = "ヅ" }, // FF82 ﾂ
+    .{ .base = "テ", .dakuten = "デ" }, // FF83 ﾃ
+    .{ .base = "ト", .dakuten = "ド" }, // FF84 ﾄ
+    .{ .base = "ナ" }, // FF85 ﾅ
+    .{ .base = "ニ" }, // FF86 ﾆ
+    .{ .base = "ヌ" }, // FF87 ﾇ
+    .{ .base = "ネ" }, // FF88 ﾈ
+    .{ .base = "ノ" }, // FF89 ﾉ
+    .{ .base = "ハ", .dakuten = "バ", .handakuten = "パ" }, // FF8A ﾊ
+    .{ .base = "ヒ", .dakuten = "ビ", .handakuten = "ピ" }, // FF8B ﾋ
+    .{ .base = "フ", .dakuten = "ブ", .handakuten = "プ" }, // FF8C ﾌ
+    .{ .base = "ヘ", .dakuten = "ベ", .handakuten = "ペ" }, // FF8D ﾍ
+    .{ .base = "ホ", .dakuten = "ボ", .handakuten = "ポ" }, // FF8E ﾎ
+    .{ .base = "マ" }, // FF8F ﾏ
+    .{ .base = "ミ" }, // FF90 ﾐ
+    .{ .base = "ム" }, // FF91 ﾑ
+    .{ .base = "メ" }, // FF92 ﾒ
+    .{ .base = "モ" }, // FF93 ﾓ
+    .{ .base = "ヤ" }, // FF94 ﾔ
+    .{ .base = "ユ" }, // FF95 ﾕ
+    .{ .base = "ヨ" }, // FF96 ﾖ
+    .{ .base = "ラ" }, // FF97 ﾗ
+    .{ .base = "リ" }, // FF98 ﾘ
+    .{ .base = "ル" }, // FF99 ﾙ
+    .{ .base = "レ" }, // FF9A ﾚ
+    .{ .base = "ロ" }, // FF9B ﾛ
+    .{ .base = "ワ" }, // FF9C ﾜ
+    .{ .base = "ン" }, // FF9D ﾝ
+    .{ .base = "" }, // FF9E ﾞ
+    .{ .base = "" }, // FF9F ﾟ
+};
+
+inline fn decodeHalfwidthKatakana(s: []const u8) ?usize {
+    if (s.len < 3 or s[0] != 0xEF) return null;
+    const b1 = s[1];
+    const b2 = s[2];
+    if (b1 == 0xBD and b2 >= 0xA1 and b2 <= 0xBF) {
+        return @as(usize, b2 - 0xA1); // U+FF61..U+FF7F -> 0..30
+    }
+    if (b1 == 0xBE and b2 >= 0x80 and b2 <= 0x9F) {
+        return 31 + @as(usize, b2 - 0x80); // U+FF80..U+FF9F -> 31..62
+    }
+    return null;
+}
 
 pub fn normalizeForMecab(alloc: Allocator, input: []const u8) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
-    try out.ensureTotalCapacity(alloc, input.len * 3);
+    try out.ensureTotalCapacity(alloc, input.len + @min(input.len * 2, 256));
 
     var s: usize = 0;
     while (s < input.len) {
@@ -227,19 +130,32 @@ pub fn normalizeForMecab(alloc: Allocator, input: []const u8) Allocator.Error![]
             continue;
         }
 
-        // Halfwidth katakana starts with 0xEF 0xBD or 0xEF 0xBE
-        if (b0 == 0xEF and s + 2 < input.len and (input[s + 1] == 0xBD or input[s + 1] == 0xBE)) {
-            var matched = false;
-            const rem = input[s..];
-            for (hw_conv_rules) |rule| {
-                if (std.mem.startsWith(u8, rem, rule.from)) {
-                    try out.appendSlice(alloc, rule.to);
-                    s += rule.from.len;
-                    matched = true;
-                    break;
+        // Halfwidth katakana U+FF61..U+FF9F (O(1) table lookup)
+        if (b0 == 0xEF) {
+            if (decodeHalfwidthKatakana(input[s..])) |idx| {
+                const entry = hw_table[idx];
+                if (s + 6 <= input.len and input[s + 3] == 0xEF and input[s + 4] == 0xBE) {
+                    const next_b2 = input[s + 5];
+                    if (next_b2 == 0x9E) { // ﾞ (U+FF9E)
+                        if (entry.dakuten) |voiced| {
+                            try out.appendSlice(alloc, voiced);
+                            s += 6;
+                            continue;
+                        }
+                    } else if (next_b2 == 0x9F) { // ﾟ (U+FF9F)
+                        if (entry.handakuten) |semi| {
+                            try out.appendSlice(alloc, semi);
+                            s += 6;
+                            continue;
+                        }
+                    }
                 }
+                if (entry.base.len > 0) {
+                    try out.appendSlice(alloc, entry.base);
+                }
+                s += 3;
+                continue;
             }
-            if (matched) continue;
         }
 
         // Variation selectors (U+FE00..U+FE0F and U+E0100..U+E01EF) stripped after index > 0
@@ -284,9 +200,9 @@ pub fn normalizeForMecab(alloc: Allocator, input: []const u8) Allocator.Error![]
 test "text2mecab: ASCII, halfwidth katakana, control chars, variation selectors" {
     const a = std.testing.allocator;
     {
-        const r = try normalizeForMecab(a, "Hello 123-45\x00\tｶﾞｷﾞﾊﾟ!");
+        const r = try normalizeForMecab(a, "Hello 123-45\x00\tｶﾞｷﾞﾊﾟｳﾞｱﾞ!");
         defer a.free(r);
-        try std.testing.expectEqualStrings("Ｈｅｌｌｏ　１２３−４５　ガギパ！", r);
+        try std.testing.expectEqualStrings("Ｈｅｌｌｏ　１２３−４５　ガギパヴア！", r);
     }
     {
         // IVS stripped after kanji

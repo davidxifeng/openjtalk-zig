@@ -193,6 +193,37 @@ const mora_list = [_][]const u8{
     "ー",
 };
 
+const mora_map = blk: {
+    @setEvalBranchQuota(100_000);
+    var kvs: [mora_list.len]struct { []const u8, []const u8 } = undefined;
+    var count: usize = 0;
+    for (mora_list) |m| {
+        std.debug.assert(m.len == 3 or m.len == 6);
+        var dup = false;
+        for (kvs[0..count]) |existing| {
+            if (std.mem.eql(u8, existing[0], m)) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            kvs[count] = .{ m, m };
+            count += 1;
+        }
+    }
+    break :blk std.StaticStringMap([]const u8).initComptime(kvs[0..count]);
+};
+
+inline fn matchMoraPrefix(rest: []const u8) ?[]const u8 {
+    if (rest.len >= 6) {
+        if (mora_map.get(rest[0..6])) |m| return m;
+    }
+    if (rest.len >= 3) {
+        if (mora_map.get(rest[0..3])) |m| return m;
+    }
+    return null;
+}
+
 const MoraInfo = struct {
     mora: ?[]const u8 = null,
     nlink: ?usize = null,
@@ -233,16 +264,8 @@ fn getMoraInfo(features: []const NJDFeature, start_node: usize, start_idx: usize
             return .{ .mora = "！", .nlink = node_idx, .flag = 0, .size = "！".len, .midx = midx, .atype = atype };
         }
 
-        var matched_mora: ?[]const u8 = null;
-        var matched_size: usize = 0;
-        const rest = str[index..];
-        for (mora_list) |m| {
-            if (std.mem.startsWith(u8, rest, m)) {
-                matched_mora = m;
-                matched_size = m.len;
-                break;
-            }
-        }
+        const matched_mora = matchMoraPrefix(str[index..]);
+        var matched_size: usize = if (matched_mora) |m| m.len else 0;
 
         var flag: i8 = -1;
         if (std.mem.startsWith(u8, str[index + matched_size ..], "’")) {

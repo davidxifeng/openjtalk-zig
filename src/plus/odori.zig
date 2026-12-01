@@ -342,13 +342,13 @@ fn processOdoriji(alloc: Allocator, odori_f: *NJDFeature, prev_f: *const NJDFeat
     }
 }
 
-fn reanalyzeKanji(alloc: Allocator, dict: *const viterbi.Dictionary, kanji: []const u8) ![]NJDFeature {
-    const mecab_feats = try viterbi.runMecab(alloc, dict, kanji);
-    defer types.freeStrings(alloc, mecab_feats);
-    return njd_pipeline.runNjdFromMecab(alloc, mecab_feats, .{
+fn reanalyzeKanji(arena: Allocator, dict: *const viterbi.Dictionary, kanji: []const u8) Allocator.Error![]NJDFeature {
+    const mecab_feats = try viterbi.runMecabArena(arena, dict, kanji);
+    const list = try njd_pipeline.runNjdFromMecabArena(arena, mecab_feats, .{
         .restore_unknown_katakana = false,
         .modify_numeral_reading = true,
     });
+    return list.items;
 }
 
 fn lastCharSlice(s: []const u8) []const u8 {
@@ -363,12 +363,21 @@ fn lastCharSlice(s: []const u8) []const u8 {
     return s[last_start..];
 }
 
+fn hasAnyOdori(features: []const NJDFeature) bool {
+    for (features) |f| {
+        if (isDancing(f.orig) or isOdoriji(f.orig)) return true;
+    }
+    return false;
+}
+
 /// Exact port of `process_odori_features`, mutating `list` in place (may replace elements when reanalyzing).
 pub fn processOdoriFeatures(
-    alloc: Allocator,
+    arena: Allocator,
     list: *std.ArrayList(NJDFeature),
     dict: ?*const viterbi.Dictionary,
-) !void {
+) Allocator.Error!void {
+    if (!hasAnyOdori(list.items)) return;
+
     var i: usize = 0;
     while (i < list.items.len) {
         if (list.items[i].is_reading_protected) {
@@ -386,35 +395,26 @@ pub fn processOdoriFeatures(
                         !list.items[i + 1].is_reading_protected and
                         isSingleKanjiToken(&list.items[i + 1]);
                     if (next_ok) {
-                        const combo = try std.mem.concat(alloc, u8, &.{ last_ch, list.items[i + 1].orig });
-                        defer alloc.free(combo);
-                        const analyzed = try reanalyzeKanji(alloc, dict.?, combo);
-                        errdefer types.freeNJDFeatures(alloc, analyzed);
+                        const combo = try std.mem.concat(arena, u8, &.{ last_ch, list.items[i + 1].orig });
+                        const analyzed = try reanalyzeKanji(arena, dict.?, combo);
                         if (analyzed.len > 0) {
                             analyzed[0].chain_flag = 1;
                             for (analyzed) |*af| af.is_reading_rewritten = true;
                         }
-                        list.items[i].deinit(alloc);
-                        list.items[i + 1].deinit(alloc);
-                        try list.replaceRange(alloc, i, 2, analyzed);
-                        alloc.free(analyzed);
+                        try list.replaceRange(arena, i, 2, analyzed);
                         i += analyzed.len;
                         continue;
                     } else {
-                        const analyzed = try reanalyzeKanji(alloc, dict.?, last_ch);
+                        const analyzed = try reanalyzeKanji(arena, dict.?, last_ch);
                         if (analyzed.len > 0) {
                             var first = analyzed[0];
-                            for (analyzed[1..]) |*af| af.deinit(alloc);
-                            alloc.free(analyzed);
                             first.chain_flag = 1;
                             first.is_reading_rewritten = true;
-                            try setToGeneralNoun(alloc, &first);
-                            list.items[i].deinit(alloc);
+                            try setToGeneralNoun(arena, &first);
                             list.items[i] = first;
                             i += 1;
                             continue;
                         }
-                        alloc.free(analyzed);
                     }
                 }
             }
@@ -429,29 +429,23 @@ pub fn processOdoriFeatures(
 
             if (i > 0 and std.mem.endsWith(u8, list.items[i - 1].orig, "々")) {
                 const prev = &list.items[i - 1];
-                if (try detectOdoriUnit(alloc, prev.read)) |period| {
-                    const raw_read_moras = try splitKanaMoras(alloc, prev.read);
-                    defer alloc.free(raw_read_moras);
-                    const raw_pron_moras = try splitKanaMoras(alloc, prev.pron);
-                    defer alloc.free(raw_pron_moras);
+                if (try detectOdoriUnit(arena, prev.read)) |period| {
+                    const raw_read_moras = try splitKanaMoras(arena, prev.read);
+                    const raw_pron_moras = try splitKanaMoras(arena, prev.pron);
                     if (raw_read_moras.len >= period and raw_read_moras.len > 0 and raw_pron_moras.len >= period) {
-                        const unit_read = try std.mem.concat(alloc, u8, raw_read_moras[raw_read_moras.len - period ..]);
-                        defer alloc.free(unit_read);
-                        const unit_pron = try std.mem.concat(alloc, u8, raw_pron_moras[raw_pron_moras.len - period ..]);
-                        defer alloc.free(unit_pron);
+                        const unit_read = try std.mem.concat(arena, u8, raw_read_moras[raw_read_moras.len - period ..]);
+                        const unit_pron = try std.mem.concat(arena, u8, raw_pron_moras[raw_pron_moras.len - period ..]);
                         const unit_mora: i32 = @divTrunc(prev.mora_size, @as(i32, @intCast(raw_read_moras.len))) * @as(i32, @intCast(period));
                         const cur_odori = countOdori(list.items[i].orig);
-                        const new_r = try repeatStr(alloc, unit_read, cur_odori);
-                        defer alloc.free(new_r);
-                        const new_p = try repeatStr(alloc, unit_pron, cur_odori);
-                        defer alloc.free(new_p);
+                        const new_r = try repeatStr(arena, unit_read, cur_odori);
+                        const new_p = try repeatStr(arena, unit_pron, cur_odori);
                         if (!std.mem.eql(u8, list.items[i].read, new_r)) list.items[i].is_reading_rewritten = true;
-                        try NJDFeature.replaceField(alloc, &list.items[i].read, new_r);
-                        try NJDFeature.replaceField(alloc, &list.items[i].pron, new_p);
+                        list.items[i].read = new_r;
+                        list.items[i].pron = new_p;
                         list.items[i].mora_size = unit_mora * @as(i32, @intCast(cur_odori));
                         list.items[i].acc = prev.acc;
                         list.items[i].chain_flag = 1;
-                        if (std.mem.eql(u8, list.items[i].pos, "記号")) try setToGeneralNoun(alloc, &list.items[i]);
+                        if (std.mem.eql(u8, list.items[i].pos, "記号")) try setToGeneralNoun(arena, &list.items[i]);
                         i += 1;
                         continue;
                     }
@@ -460,7 +454,6 @@ pub fn processOdoriFeatures(
 
             // Collect preceding kanji tokens
             var normal_indices: std.ArrayList(usize) = .empty;
-            defer normal_indices.deinit(alloc);
             var collected_chars: usize = 0;
             const needed_chars = @min(total_odori, 8);
             var j: isize = @as(isize, @intCast(start)) - 1;
@@ -469,7 +462,7 @@ pub fn processOdoriFeatures(
                 const t = &list.items[uj];
                 if (std.mem.eql(u8, t.pos, "記号") or std.mem.eql(u8, t.pos, "フィラー") or std.mem.eql(u8, t.pos, "感動詞")) break;
                 if (isKanjiToken(t)) {
-                    try normal_indices.append(alloc, uj);
+                    try normal_indices.append(arena, uj);
                     collected_chars += unicode.countCodepoints(t.orig);
                     if (collected_chars >= needed_chars) break;
                 } else break;
@@ -483,30 +476,26 @@ pub fn processOdoriFeatures(
 
             const is_single = normal_indices.items.len == 1 and unicode.countCodepoints(list.items[normal_indices.items[0]].orig) == 1;
             var base_read_buf: std.ArrayList(u8) = .empty;
-            defer base_read_buf.deinit(alloc);
             var base_pron_buf: std.ArrayList(u8) = .empty;
-            defer base_pron_buf.deinit(alloc);
             var base_mora: i32 = 0;
             for (normal_indices.items) |ni| {
-                try base_read_buf.appendSlice(alloc, list.items[ni].read);
-                try base_pron_buf.appendSlice(alloc, list.items[ni].pron);
+                try base_read_buf.appendSlice(arena, list.items[ni].read);
+                try base_pron_buf.appendSlice(arena, list.items[ni].pron);
                 base_mora += list.items[ni].mora_size;
             }
             const base_acc = list.items[normal_indices.items[0]].acc;
 
             for (start..end) |k| {
                 const cur_odori = countOdori(list.items[k].orig);
-                const new_r = if (is_single) try repeatStr(alloc, base_read_buf.items, cur_odori) else try alloc.dupe(u8, base_read_buf.items);
-                defer alloc.free(new_r);
-                const new_p = if (is_single) try repeatStr(alloc, base_pron_buf.items, cur_odori) else try alloc.dupe(u8, base_pron_buf.items);
-                defer alloc.free(new_p);
+                const new_r = if (is_single) try repeatStr(arena, base_read_buf.items, cur_odori) else base_read_buf.items;
+                const new_p = if (is_single) try repeatStr(arena, base_pron_buf.items, cur_odori) else base_pron_buf.items;
                 if (!std.mem.eql(u8, list.items[k].read, new_r)) list.items[k].is_reading_rewritten = true;
-                try NJDFeature.replaceField(alloc, &list.items[k].read, new_r);
-                try NJDFeature.replaceField(alloc, &list.items[k].pron, new_p);
+                list.items[k].read = new_r;
+                list.items[k].pron = new_p;
                 list.items[k].mora_size = if (is_single) base_mora * @as(i32, @intCast(cur_odori)) else base_mora;
                 list.items[k].acc = base_acc;
                 list.items[k].chain_flag = 1;
-                if (std.mem.eql(u8, list.items[k].pos, "記号")) try setToGeneralNoun(alloc, &list.items[k]);
+                if (std.mem.eql(u8, list.items[k].pos, "記号")) try setToGeneralNoun(arena, &list.items[k]);
             }
             i = end;
         } else if (isOdoriji(list.items[i].orig)) {
@@ -517,9 +506,8 @@ pub fn processOdoriFeatures(
                     if (!std.mem.eql(u8, list.items[upi].pos, "記号") and list.items[upi].mora_size > 0) break;
                 }
                 if (pi >= 0) {
-                    const old_read = try alloc.dupe(u8, list.items[i].read);
-                    defer alloc.free(old_read);
-                    try processOdoriji(alloc, &list.items[i], &list.items[@intCast(pi)]);
+                    const old_read = list.items[i].read;
+                    try processOdoriji(arena, &list.items[i], &list.items[@intCast(pi)]);
                     if (!std.mem.eql(u8, old_read, list.items[i].read)) {
                         list.items[i].is_reading_rewritten = true;
                     }

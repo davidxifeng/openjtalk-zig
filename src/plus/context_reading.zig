@@ -1321,9 +1321,75 @@ fn readRaOrTou(alloc: Allocator, features: []NJDFeature, idx: usize) Allocator.E
     return false;
 }
 
+const trigger_surfaces = blk: {
+    @setEvalBranchQuota(500_000);
+    const fixed = [_][]const u8{
+        // Independent rules (excluding orig-only rules 鈍る / 堪える checked separately)
+        "元結", "黒白", "開眼", "その他", "より良い", "良い", "明日", "花弁",
+        "水の面", "面", "天地", "町", "村", "本", "主として", "六", "機", "要",
+        "節", "社", "汚れ", "音", "紅色", "盲", "聾", "好き",
+        // Exclusive rules (excluding adjacent_word_rules & compound_suffix_readings merged below)
+        "何", "覆っ", "際", "声明", "麻布", "二", "十", "中", "金", "前",
+        "仏", "仮名", "都", "様", "代", "下", "上", "橋", "者", "入っ", "放っ",
+        "公", "柄", "縁", "茶屋", "翁", "処", "強い", "候", "外", "等",
+    };
+    const max_total = fixed.len + adjacent_word_rules.len + compound_suffix_readings.len;
+    var kvs: [max_total]struct { []const u8, void } = undefined;
+    var count: usize = 0;
+
+    for (fixed) |s| {
+        var dup = false;
+        for (kvs[0..count]) |e| {
+            if (std.mem.eql(u8, e[0], s)) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            kvs[count] = .{ s, {} };
+            count += 1;
+        }
+    }
+    for (adjacent_word_rules) |r| {
+        var dup = false;
+        for (kvs[0..count]) |e| {
+            if (std.mem.eql(u8, e[0], r.surface)) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            kvs[count] = .{ r.surface, {} };
+            count += 1;
+        }
+    }
+    for (compound_suffix_readings) |cs| {
+        var dup = false;
+        for (kvs[0..count]) |e| {
+            if (std.mem.eql(u8, e[0], cs.surface)) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            kvs[count] = .{ cs.surface, {} };
+            count += 1;
+        }
+    }
+    break :blk std.StaticStringMap(void).initComptime(kvs[0..count]);
+};
+
 /// Exact port of `modify_context_reading`.
 pub fn modifyContextReading(alloc: Allocator, features: []NJDFeature) Allocator.Error!void {
     for (0..features.len) |idx| {
+        const f = &features[idx];
+        if (eql(f.orig, "鈍る")) {
+            try readDullNiburu(alloc, features, idx);
+        } else if (eql(f.orig, "堪える")) {
+            try readEnduringTaeru(alloc, features, idx);
+        }
+        if (!trigger_surfaces.has(f.string)) continue;
+
         try readHairTyingMotoyui(alloc, features, idx);
         try readVerdictKokubyaku(alloc, features, idx);
         try readAwakeningKaigen(alloc, features, idx);
@@ -1331,7 +1397,6 @@ pub fn modifyContextReading(alloc: Allocator, features: []NJDFeature) Allocator.
         try readComparativeYoi(alloc, features, idx);
         try readFigurativeAsu(alloc, features, idx);
         try readPetalKaben(alloc, features, idx);
-        try readDullNiburu(alloc, features, idx);
         try readWaterSurfaceOmote(alloc, features, idx);
         try readAmetsuchi(alloc, features, idx);
         try readMunicipalEnumeration(alloc, features, idx);
@@ -1341,7 +1406,6 @@ pub fn modifyContextReading(alloc: Allocator, features: []NJDFeature) Allocator.
         try readOldLoomHata(alloc, features, idx);
         try readCentralKaname(alloc, features, idx);
         try readMelodicFushi(alloc, features, idx);
-        try readEnduringTaeru(alloc, features, idx);
         try readShrineYashiro(alloc, features, idx);
         try readImpurityKegare(alloc, features, idx);
         try readGivingUpNe(alloc, features, idx);

@@ -318,8 +318,34 @@ fn extraFaceEnd(cps: []const u21, start: usize) ?usize {
     return null;
 }
 
+fn mightContainKaomoji(raw_text: []const u8) bool {
+    var pos: usize = 0;
+    while (pos < raw_text.len) {
+        const b0 = raw_text[pos];
+        if (b0 < 0x80) {
+            switch (b0) {
+                '(', '>', '/', '|' => return true,
+                else => {},
+            }
+            pos += 1;
+            continue;
+        }
+        const n = std.unicode.utf8ByteSequenceLength(b0) catch 1;
+        const e = @min(pos + n, raw_text.len);
+        const cp = std.unicode.utf8Decode(raw_text[pos..e]) catch 0xFFFD;
+        switch (cp) {
+            '（', '＞', '｜', '눈', 'ᓀ', 'ʕ', '⎛', '꒰', '₍', '∪', '⎝' => return true,
+            else => {},
+        }
+        pos = e;
+    }
+    return false;
+}
+
 /// Detect kaomoji codepoint spans in `raw_text` (mirrors `find_kaomoji_parts`).
 pub fn findKaomojiParts(alloc: Allocator, raw_text: []const u8) Allocator.Error![]KaomojiPart {
+    if (!mightContainKaomoji(raw_text)) return try alloc.alloc(KaomojiPart, 0);
+
     var cps: std.ArrayList(u21) = .empty;
     defer cps.deinit(alloc);
     {
@@ -448,14 +474,12 @@ pub fn findKaomojiParts(alloc: Allocator, raw_text: []const u8) Allocator.Error!
 
 const Span = struct { start: usize, end: usize };
 
-fn computeAcceptedSpans(
+fn computeAcceptedSpansFromParts(
     alloc: Allocator,
-    raw_text: []const u8,
+    parts: []const KaomojiPart,
     text: []const u8,
     morphs: []const MeCabMorph,
 ) Allocator.Error![]Span {
-    const parts = try findKaomojiParts(alloc, raw_text);
-    defer alloc.free(parts);
     if (parts.len == 0) return try alloc.alloc(Span, 0);
 
     const norm_idx = (try itaiji.mecabIndexByOriginalIndex(alloc, text)) orelse return try alloc.alloc(Span, 0);
@@ -506,24 +530,20 @@ fn computeAcceptedSpans(
 
 /// Replace numeral/alphabet/counter MeCab features inside kaomoji spans with symbol features.
 pub fn excludeKaomojiFromNumeralProcessing(
-    alloc: Allocator,
-    raw_text: []const u8,
+    arena: Allocator,
+    parts: []const KaomojiPart,
     text: []const u8,
-    mecab_features: [][]u8,
+    mecab_features: [][]const u8,
     morphs: []const MeCabMorph,
-) Allocator.Error!void {
-    const face_spans = try computeAcceptedSpans(alloc, raw_text, text, morphs);
-    defer alloc.free(face_spans);
-    if (face_spans.len == 0) return;
+) Allocator.Error![]Span {
+    const face_spans = try computeAcceptedSpansFromParts(arena, parts, text, morphs);
+    if (face_spans.len == 0) return face_spans;
 
-    const normalized = try text2mecab.normalizeForMecab(alloc, text);
-    defer alloc.free(normalized);
+    const normalized = try text2mecab.normalizeForMecab(arena, text);
 
     // Build non-space codepoint -> mecab codepoint index map
     var char_positions: std.ArrayList(usize) = .empty;
-    defer char_positions.deinit(alloc);
     var match_bytes: std.ArrayList(u8) = .empty;
-    defer match_bytes.deinit(alloc);
     {
         var cp_i: usize = 0;
         var pos: usize = 0;
@@ -531,8 +551,8 @@ pub fn excludeKaomojiFromNumeralProcessing(
             const n = std.unicode.utf8ByteSequenceLength(normalized[pos]) catch 1;
             const e = @min(pos + n, normalized.len);
             if (!std.mem.eql(u8, normalized[pos..e], "　")) {
-                try char_positions.append(alloc, cp_i);
-                try match_bytes.appendSlice(alloc, normalized[pos..e]);
+                try char_positions.append(arena, cp_i);
+                try match_bytes.appendSlice(arena, normalized[pos..e]);
             }
             pos = e;
         }
@@ -553,13 +573,12 @@ pub fn excludeKaomojiFromNumeralProcessing(
         }
         const surf = cols[0];
         var ms: std.ArrayList(u8) = .empty;
-        defer ms.deinit(alloc);
         {
             var p: usize = 0;
             while (p < surf.len) {
                 const n = std.unicode.utf8ByteSequenceLength(surf[p]) catch 1;
                 const e = @min(p + n, surf.len);
-                if (!std.mem.eql(u8, surf[p..e], "　")) try ms.appendSlice(alloc, surf[p..e]);
+                if (!std.mem.eql(u8, surf[p..e], "　")) try ms.appendSlice(arena, surf[p..e]);
                 p = e;
             }
         }
@@ -582,44 +601,37 @@ pub fn excludeKaomojiFromNumeralProcessing(
             }
         }
         if (in_face and (std.mem.eql(u8, cols[2], "数") or std.mem.eql(u8, cols[2], "アルファベット") or std.mem.eql(u8, cols[3], "助数詞"))) {
-            const rep = try std.fmt.allocPrint(alloc, "{s},記号,読点,顔文字,*,*,*,{s},、,、,0/0,*", .{ surf, surf });
-            alloc.free(feat_slot.*);
-            feat_slot.* = rep;
+            feat_slot.* = try std.fmt.allocPrint(arena, "{s},記号,読点,顔文字,*,*,*,{s},、,、,0/0,*", .{ surf, surf });
         }
     }
+    return face_spans;
 }
 
 /// Silence accepted kaomoji spans in NJD features (collapse span into 1 silent `その他,顔文字` feature).
 pub fn silenceKaomoji(
-    alloc: Allocator,
-    raw_text: []const u8,
+    arena: Allocator,
+    face_spans: []const Span,
     text: []const u8,
     features: *std.ArrayList(NJDFeature),
-    morphs: []const MeCabMorph,
 ) Allocator.Error!void {
-    const face_spans = try computeAcceptedSpans(alloc, raw_text, text, morphs);
-    defer alloc.free(face_spans);
     if (face_spans.len == 0) return;
 
-    const normalized = try text2mecab.normalizeForMecab(alloc, text);
-    defer alloc.free(normalized);
+    const normalized = try text2mecab.normalizeForMecab(arena, text);
 
     // Build normalized codepoint -> byte offset table
     var norm_offsets: std.ArrayList(usize) = .empty;
-    defer norm_offsets.deinit(alloc);
     {
         var pos: usize = 0;
         while (pos < normalized.len) {
-            try norm_offsets.append(alloc, pos);
+            try norm_offsets.append(arena, pos);
             const n = std.unicode.utf8ByteSequenceLength(normalized[pos]) catch 1;
             pos = @min(pos + n, normalized.len);
         }
-        try norm_offsets.append(alloc, normalized.len);
+        try norm_offsets.append(arena, normalized.len);
     }
 
     // Align each NJD feature to its codepoint span in `normalized`, handling numeral rewrites (e.g. "１０" -> "十").
-    var f_spans = try alloc.alloc(Span, features.items.len);
-    defer alloc.free(f_spans);
+    const f_spans = try arena.alloc(Span, features.items.len);
     const total_cps = norm_offsets.items.len - 1;
     var cur_cp: usize = 0;
     for (features.items, 0..) |f, fi| {
@@ -643,10 +655,8 @@ pub fn silenceKaomoji(
         if (fi + 1 < features.items.len and features.items[fi + 1].string.len > 0) {
             const nxt_s = features.items[fi + 1].string;
             if (std.mem.indexOfPos(u8, normalized, norm_offsets.items[st], nxt_s)) |found_b| {
-                // Convert byte offset to codepoint index
                 var k = st;
                 while (k < total_cps and norm_offsets.items[k] < found_b) : (k += 1) {}
-                // Back up over any fullwidth spaces right before nxt_s
                 var trim_k = k;
                 while (trim_k > st and !std.mem.startsWith(u8, nxt_s, "　") and
                     std.mem.eql(u8, normalized[norm_offsets.items[trim_k - 1]..norm_offsets.items[trim_k]], "　"))
@@ -661,14 +671,8 @@ pub fn silenceKaomoji(
     }
 
     var out: std.ArrayList(NJDFeature) = .empty;
-    errdefer {
-        for (out.items) |*f| f.deinit(alloc);
-        out.deinit(alloc);
-    }
-
     var fi: usize = 0;
     for (face_spans) |fs| {
-        // Verify no NJD feature straddles the boundary
         var straddles = false;
         for (f_spans) |sp| {
             if (sp.start < fs.end and fs.start < sp.end and (sp.start < fs.start or sp.end > fs.end)) {
@@ -679,31 +683,28 @@ pub fn silenceKaomoji(
         if (straddles) continue;
 
         while (fi < features.items.len and f_spans[fi].end <= fs.start) : (fi += 1) {
-            try out.append(alloc, try features.items[fi].clone(alloc));
+            try out.append(arena, features.items[fi]);
         }
         while (fi < features.items.len and f_spans[fi].start < fs.end) : (fi += 1) {}
 
         const surf = normalized[norm_offsets.items[fs.start]..norm_offsets.items[fs.end]];
-        var nf = try node_mod.makeDefaultNode(alloc);
-        errdefer nf.deinit(alloc);
-        try NJDFeature.replaceField(alloc, &nf.string, surf);
-        try NJDFeature.replaceField(alloc, &nf.orig, surf);
-        try NJDFeature.replaceField(alloc, &nf.pos, "その他");
-        try NJDFeature.replaceField(alloc, &nf.pos_group1, "顔文字");
-        try NJDFeature.replaceField(alloc, &nf.read, "");
-        try NJDFeature.replaceField(alloc, &nf.pron, "");
+        var nf = node_mod.makeDefaultNode();
+        nf.string = surf;
+        nf.orig = surf;
+        nf.pos = "その他";
+        nf.pos_group1 = "顔文字";
+        nf.read = "";
+        nf.pron = "";
         nf.acc = 0;
         nf.mora_size = 0;
         nf.chain_flag = 1;
         nf.is_reading_rewritten = true;
-        try out.append(alloc, nf);
+        try out.append(arena, nf);
     }
     while (fi < features.items.len) : (fi += 1) {
-        try out.append(alloc, try features.items[fi].clone(alloc));
+        try out.append(arena, features.items[fi]);
     }
 
-    for (features.items) |*f| f.deinit(alloc);
-    features.deinit(alloc);
     features.* = out;
 }
 

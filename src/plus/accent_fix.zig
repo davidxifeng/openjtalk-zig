@@ -3,7 +3,6 @@
 //! `retreatAccNuc`, `modifyAccAfterChaining`.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const types = @import("../types.zig");
 const unicode = @import("../unicode.zig");
 
@@ -30,7 +29,7 @@ pub fn modifyFillerAccent(features: []NJDFeature) void {
 }
 
 /// Exact port of `suppress_unnatural_auxiliary_u_long_vowel`.
-pub fn suppressUnnaturalAuxiliaryULongVowel(alloc: Allocator, features: []NJDFeature) Allocator.Error!void {
+pub fn suppressUnnaturalAuxiliaryULongVowel(features: []NJDFeature) void {
     if (features.len < 2) return;
     for (0..features.len - 1) |i| {
         const cur = &features[i];
@@ -54,7 +53,7 @@ pub fn suppressUnnaturalAuxiliaryULongVowel(alloc: Allocator, features: []NJDFea
         }
         const dan = danOfKana(last_cp);
         if (dan == 'a' or dan == 'i' or dan == 'e') {
-            try NJDFeature.replaceField(alloc, &nxt.pron, "ウ");
+            nxt.pron = "ウ";
         }
     }
 }
@@ -170,15 +169,15 @@ fn isOldProvince(s: []const u8) bool {
 }
 
 /// Exact port of `modify_old_province_yomi`.
-pub fn modifyOldProvinceYomi(alloc: Allocator, features: []NJDFeature) Allocator.Error!void {
+pub fn modifyOldProvinceYomi(features: []NJDFeature) void {
     if (features.len < 2) return;
     for (1..features.len) |i| {
         const f = &features[i];
         if (!std.mem.eql(u8, f.string, "国") or
             !std.mem.eql(u8, f.pos_group1, "接尾") or
             !isOldProvince(features[i - 1].string)) continue;
-        try NJDFeature.replaceField(alloc, &f.read, "ノクニ");
-        try NJDFeature.replaceField(alloc, &f.pron, "ノクニ");
+        f.read = "ノクニ";
+        f.pron = "ノクニ";
         f.mora_size = 3;
     }
 }

@@ -8,35 +8,8 @@ const unicode = @import("../unicode.zig");
 
 pub const NJDFeature = types.NJDFeature;
 
-pub fn makeDefaultNode(alloc: Allocator) Allocator.Error!NJDFeature {
-    var f = NJDFeature{
-        .string = try alloc.dupe(u8, "*"),
-        .pos = &.{},
-        .pos_group1 = &.{},
-        .pos_group2 = &.{},
-        .pos_group3 = &.{},
-        .ctype = &.{},
-        .cform = &.{},
-        .orig = &.{},
-        .read = &.{},
-        .pron = &.{},
-        .acc = 0,
-        .mora_size = 0,
-        .chain_rule = &.{},
-        .chain_flag = -1,
-    };
-    errdefer f.deinit(alloc);
-    f.pos = try alloc.dupe(u8, "*");
-    f.pos_group1 = try alloc.dupe(u8, "*");
-    f.pos_group2 = try alloc.dupe(u8, "*");
-    f.pos_group3 = try alloc.dupe(u8, "*");
-    f.ctype = try alloc.dupe(u8, "*");
-    f.cform = try alloc.dupe(u8, "*");
-    f.orig = try alloc.dupe(u8, "*");
-    f.read = try alloc.dupe(u8, "*");
-    f.pron = try alloc.dupe(u8, "*");
-    f.chain_rule = try alloc.dupe(u8, "*");
-    return f;
+pub fn makeDefaultNode() NJDFeature {
+    return NJDFeature.default;
 }
 
 fn orStar(s: []const u8) []const u8 {
@@ -51,7 +24,8 @@ fn parseIntOrZero(s: []const u8) i32 {
 
 /// Exact port of `NJDNode_load` (`njd_node.c`) + `mecab2njd`.
 /// Appends 1 or more `NJDFeature` nodes (splitting chained entries like `1/3:0/4`) into `out`.
-pub fn loadMecabFeature(alloc: Allocator, out: *std.ArrayList(NJDFeature), csv: []const u8) Allocator.Error!void {
+/// Slices borrow directly from `csv` (which lives in the pipeline's scratch arena).
+pub fn loadMecabFeature(arena: Allocator, out: *std.ArrayList(NJDFeature), csv: []const u8) Allocator.Error!void {
     var cols: [16][]const u8 = @splat("");
     var n_cols: usize = 0;
     var it = std.mem.splitScalar(u8, csv, ',');
@@ -83,23 +57,22 @@ pub fn loadMecabFeature(alloc: Allocator, out: *std.ArrayList(NJDFeature), csv: 
 
     // Symbol / missing accent
     if (std.mem.indexOfScalar(u8, s_acc, '*') != null or std.mem.indexOfScalar(u8, s_acc, '/') == null) {
-        var node = try makeDefaultNode(alloc);
-        errdefer node.deinit(alloc);
-        try NJDFeature.replaceField(alloc, &node.string, s_string);
-        try NJDFeature.replaceField(alloc, &node.pos, s_pos);
-        try NJDFeature.replaceField(alloc, &node.pos_group1, s_pg1);
-        try NJDFeature.replaceField(alloc, &node.pos_group2, s_pg2);
-        try NJDFeature.replaceField(alloc, &node.pos_group3, s_pg3);
-        try NJDFeature.replaceField(alloc, &node.ctype, s_ctype);
-        try NJDFeature.replaceField(alloc, &node.cform, s_cform);
-        try NJDFeature.replaceField(alloc, &node.orig, s_orig);
-        try NJDFeature.replaceField(alloc, &node.read, s_read);
-        try NJDFeature.replaceField(alloc, &node.pron, s_pron);
-        try NJDFeature.replaceField(alloc, &node.chain_rule, s_chain_rule);
-        node.acc = 0;
-        node.mora_size = 0;
-        node.chain_flag = chain_flag;
-        try out.append(alloc, node);
+        try out.append(arena, .{
+            .string = s_string,
+            .pos = s_pos,
+            .pos_group1 = s_pg1,
+            .pos_group2 = s_pg2,
+            .pos_group3 = s_pg3,
+            .ctype = s_ctype,
+            .cform = s_cform,
+            .orig = s_orig,
+            .read = s_read,
+            .pron = s_pron,
+            .acc = 0,
+            .mora_size = 0,
+            .chain_rule = s_chain_rule,
+            .chain_flag = chain_flag,
+        });
         return;
     }
 
@@ -110,26 +83,24 @@ pub fn loadMecabFeature(alloc: Allocator, out: *std.ArrayList(NJDFeature), csv: 
     }
 
     if (slash_count == 1) {
-        var node = try makeDefaultNode(alloc);
-        errdefer node.deinit(alloc);
-        try NJDFeature.replaceField(alloc, &node.string, s_string);
-        try NJDFeature.replaceField(alloc, &node.pos, s_pos);
-        try NJDFeature.replaceField(alloc, &node.pos_group1, s_pg1);
-        try NJDFeature.replaceField(alloc, &node.pos_group2, s_pg2);
-        try NJDFeature.replaceField(alloc, &node.pos_group3, s_pg3);
-        try NJDFeature.replaceField(alloc, &node.ctype, s_ctype);
-        try NJDFeature.replaceField(alloc, &node.cform, s_cform);
-        try NJDFeature.replaceField(alloc, &node.orig, s_orig);
-        try NJDFeature.replaceField(alloc, &node.read, s_read);
-        try NJDFeature.replaceField(alloc, &node.pron, s_pron);
-        try NJDFeature.replaceField(alloc, &node.chain_rule, s_chain_rule);
-        node.chain_flag = chain_flag;
-
         const slash = std.mem.indexOfScalar(u8, s_acc, '/').?;
         const colon = std.mem.indexOfScalarPos(u8, s_acc, slash + 1, ':') orelse s_acc.len;
-        node.acc = parseIntOrZero(s_acc[0..slash]);
-        node.mora_size = parseIntOrZero(s_acc[slash + 1 .. colon]);
-        try out.append(alloc, node);
+        try out.append(arena, .{
+            .string = s_string,
+            .pos = s_pos,
+            .pos_group1 = s_pg1,
+            .pos_group2 = s_pg2,
+            .pos_group3 = s_pg3,
+            .ctype = s_ctype,
+            .cform = s_cform,
+            .orig = s_orig,
+            .read = s_read,
+            .pron = s_pron,
+            .acc = parseIntOrZero(s_acc[0..slash]),
+            .mora_size = parseIntOrZero(s_acc[slash + 1 .. colon]),
+            .chain_rule = s_chain_rule,
+            .chain_flag = chain_flag,
+        });
         return;
     }
 
@@ -180,37 +151,37 @@ pub fn loadMecabFeature(alloc: Allocator, out: *std.ArrayList(NJDFeature), csv: 
         else
             sub_orig;
 
-        var node = try makeDefaultNode(alloc);
-        errdefer node.deinit(alloc);
-        try NJDFeature.replaceField(alloc, &node.string, sub_str);
-        try NJDFeature.replaceField(alloc, &node.pos, s_pos);
-        try NJDFeature.replaceField(alloc, &node.pos_group1, s_pg1);
-        try NJDFeature.replaceField(alloc, &node.pos_group2, s_pg2);
-        try NJDFeature.replaceField(alloc, &node.pos_group3, s_pg3);
-        try NJDFeature.replaceField(alloc, &node.ctype, s_ctype);
-        try NJDFeature.replaceField(alloc, &node.cform, s_cform);
-        try NJDFeature.replaceField(alloc, &node.orig, sub_orig);
-        try NJDFeature.replaceField(alloc, &node.read, sub_read);
-        try NJDFeature.replaceField(alloc, &node.pron, sub_pron);
-        try NJDFeature.replaceField(alloc, &node.chain_rule, s_chain_rule);
-        node.chain_flag = if (i == 0) chain_flag else 0;
-
+        var acc: i32 = 0;
+        var mora_size: i32 = 0;
         if (std.mem.indexOfScalar(u8, sub_acc, '/')) |sl| {
-            node.acc = parseIntOrZero(sub_acc[0..sl]);
-            node.mora_size = parseIntOrZero(sub_acc[sl + 1 ..]);
+            acc = parseIntOrZero(sub_acc[0..sl]);
+            mora_size = parseIntOrZero(sub_acc[sl + 1 ..]);
         }
-        try out.append(alloc, node);
+        try out.append(arena, .{
+            .string = sub_str,
+            .pos = s_pos,
+            .pos_group1 = s_pg1,
+            .pos_group2 = s_pg2,
+            .pos_group3 = s_pg3,
+            .ctype = s_ctype,
+            .cform = s_cform,
+            .orig = sub_orig,
+            .read = sub_read,
+            .pron = sub_pron,
+            .acc = acc,
+            .mora_size = mora_size,
+            .chain_rule = s_chain_rule,
+            .chain_flag = if (i == 0) chain_flag else 0,
+        });
     }
 }
 
 /// Remove nodes whose `pron` is `"*"` or `""` (mirrors `NJD_remove_silent_node`).
-pub fn removeSilentNodes(alloc: Allocator, list: *std.ArrayList(NJDFeature)) void {
+pub fn removeSilentNodes(list: *std.ArrayList(NJDFeature)) void {
     var dst: usize = 0;
-    for (list.items) |*item| {
-        if (std.mem.eql(u8, item.pron, "*") or item.pron.len == 0) {
-            item.deinit(alloc);
-        } else {
-            list.items[dst] = item.*;
+    for (list.items) |item| {
+        if (!std.mem.eql(u8, item.pron, "*") and item.pron.len > 0) {
+            list.items[dst] = item;
             dst += 1;
         }
     }
@@ -218,69 +189,77 @@ pub fn removeSilentNodes(alloc: Allocator, list: *std.ArrayList(NJDFeature)) voi
 }
 
 /// Append `suffix` to an NJD string field (treating `"*"` as empty, matching `NJDNode_add_*`).
-pub fn appendField(alloc: Allocator, field: *[]u8, suffix: []const u8) Allocator.Error!void {
+pub fn appendField(arena: Allocator, field: *[]const u8, suffix: []const u8) Allocator.Error!void {
     if (suffix.len == 0) return;
     if (std.mem.eql(u8, field.*, "*") or field.*.len == 0) {
-        try NJDFeature.replaceField(alloc, field, suffix);
+        field.* = try arena.dupe(u8, suffix);
     } else {
-        const joined = try std.mem.concat(alloc, u8, &.{ field.*, suffix });
-        alloc.free(field.*);
-        field.* = joined;
+        field.* = try std.mem.concat(arena, u8, &.{ field.*, suffix });
     }
 }
 
-/// Expand unknown multi-character digit+hyphen strings (e.g. `〇七〇−〇〇二四`) into per-char MeCab features
-/// (mirrors `_run_njd_from_mecab` in `openjtalk.pyx` lines 1691-1718).
-pub fn expandUnknownDigitFeatures(alloc: Allocator, mecab_features: []const []const u8) Allocator.Error![][]u8 {
-    var out: std.ArrayList([]u8) = .empty;
-    errdefer {
-        for (out.items) |s| alloc.free(s);
-        out.deinit(alloc);
+fn shouldExpandUnknownDigitFeature(feat: []const u8) bool {
+    var comma_count: usize = 0;
+    for (feat) |c| {
+        if (c == ',') comma_count += 1;
     }
+    if (comma_count + 1 != 8) return false;
+    const first_comma = std.mem.indexOfScalar(u8, feat, ',') orelse feat.len;
+    const surf = feat[0..first_comma];
+    if (unicode.countCodepoints(surf) <= 1) return false;
+
+    var has_digit = false;
+    var pos: usize = 0;
+    while (pos < surf.len) {
+        const cur = unicode.nextCp(surf, &pos);
+        if (isHyphenCp(cur.cp)) continue;
+        if (digitValue(cur.cp) != null) {
+            if (cur.cp != '〇') has_digit = true;
+            continue;
+        }
+        return false;
+    }
+    return has_digit;
+}
+
+/// Expand unknown multi-character digit+hyphen strings (e.g. `〇七〇−〇〇二四`) into per-char MeCab features.
+/// Returns `null` (zero allocations) when no entry requires expansion.
+pub fn expandUnknownDigitFeatures(arena: Allocator, mecab_features: []const []const u8) Allocator.Error!?[][]const u8 {
+    var needs_expand = false;
+    for (mecab_features) |feat| {
+        if (shouldExpandUnknownDigitFeature(feat)) {
+            needs_expand = true;
+            break;
+        }
+    }
+    if (!needs_expand) return null;
+
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.ensureTotalCapacity(arena, mecab_features.len + 8);
+
+    const readings = [10][]const u8{ "ゼロ", "イチ", "ニ", "サン", "ヨン", "ゴ", "ロク", "ナナ", "ハチ", "キュー" };
+    const moras = [10]u8{ 2, 2, 1, 2, 2, 1, 2, 2, 2, 2 };
 
     for (mecab_features) |feat| {
-        var comma_count: usize = 0;
-        for (feat) |c| {
-            if (c == ',') comma_count += 1;
+        if (!shouldExpandUnknownDigitFeature(feat)) {
+            try out.append(arena, feat);
+            continue;
         }
         const first_comma = std.mem.indexOfScalar(u8, feat, ',') orelse feat.len;
         const surf = feat[0..first_comma];
-
-        const should_expand = (comma_count + 1 == 8) and unicode.countCodepoints(surf) > 1 and blk: {
-            var has_digit = false;
-            var pos: usize = 0;
-            while (pos < surf.len) {
-                const cur = unicode.nextCp(surf, &pos);
-                if (isHyphenCp(cur.cp)) continue;
-                if (digitValue(cur.cp) != null) {
-                    if (cur.cp != '〇') has_digit = true;
-                    continue;
-                }
-                break :blk false;
-            }
-            break :blk has_digit;
-        };
-
-        if (!should_expand) {
-            try out.append(alloc, try alloc.dupe(u8, feat));
-            continue;
-        }
-
-        const readings = [10][]const u8{ "ゼロ", "イチ", "ニ", "サン", "ヨン", "ゴ", "ロク", "ナナ", "ハチ", "キュー" };
-        const moras = [10]u8{ 2, 2, 1, 2, 2, 1, 2, 2, 2, 2 };
         var pos: usize = 0;
         while (pos < surf.len) {
             const cur = unicode.nextCp(surf, &pos);
             if (isHyphenCp(cur.cp)) {
-                try out.append(alloc, try std.fmt.allocPrint(alloc, "{s},記号,一般,*,*,*,*,{s},、,、,0/0,*", .{ cur.slice, cur.slice }));
+                try out.append(arena, try std.fmt.allocPrint(arena, "{s},記号,一般,*,*,*,*,{s},、,、,0/0,*", .{ cur.slice, cur.slice }));
             } else {
                 const d = digitValue(cur.cp).?;
-                try out.append(alloc, try std.fmt.allocPrint(alloc, "{s},名詞,数,*,*,*,*,{s},{s},{s},0/{d},C3", .{ cur.slice, cur.slice, readings[d], readings[d], moras[d] }));
+                try out.append(arena, try std.fmt.allocPrint(arena, "{s},名詞,数,*,*,*,*,{s},{s},{s},0/{d},C3", .{ cur.slice, cur.slice, readings[d], readings[d], moras[d] }));
             }
         }
     }
 
-    return out.toOwnedSlice(alloc);
+    return out.items;
 }
 
 fn isHyphenCp(cp: u21) bool {
@@ -313,6 +292,16 @@ pub fn restoreUnknownKatakana(
     features: []NJDFeature,
     mecab_features: []const []const u8,
 ) Allocator.Error!void {
+    // Fast path: skip HashMap construction unless an unknown katakana filler exists.
+    var has_target = false;
+    for (features) |f| {
+        if (std.mem.eql(u8, f.pos, "フィラー") and unicode.isKatakanaWord(f.string)) {
+            has_target = true;
+            break;
+        }
+    }
+    if (!has_target) return;
+
     const PosQuad = struct { p0: []const u8, p1: []const u8, p2: []const u8, p3: []const u8 };
     var map: std.StringHashMapUnmanaged(std.ArrayList(PosQuad)) = .empty;
     defer {
