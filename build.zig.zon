@@ -1,0 +1,16 @@
+.{
+    .name = .openjtalk,
+    .version = "0.1.0",
+    .fingerprint = 0x4f11a368efdd068d,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "tests",
+        "tools",
+        "README.md",
+        "LICENSE",
+    },
+    .dependencies = .{},
+}
