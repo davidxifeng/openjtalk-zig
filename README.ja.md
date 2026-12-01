@@ -127,11 +127,29 @@ defer mem_dict.deinit();
 生成済み特徴量・ラベルに対するステートレス変換も `OpenJTalk` 上に用意されています：
 `normalizeForMecab`、`makeLabel`、`extractPhonemes`、`extractKana`、`extractKanaTokens`、`formatProsody`。
 
-## 辞書の準備
+## 辞書の準備とダウンロード
 
 `openjtalk-zig` は `sys.dic`、`unk.dic`、`char.bin`、`matrix.bin` を含む標準の OpenJTalk / `pyopenjtalk-plus` MeCab v102 バイナリ辞書ディレクトリを読み込みます。
 
-`zig build test` 用に極小の自己完結テスト辞書（`tests/mini_dic/`、約 277 KB）をリポジトリに同梱しています。本番の日本語テキスト処理には `pyopenjtalk-plus 0.4.1.post10` の辞書ディレクトリを指定してください。
+`zig build test` 用に極小の自己完結テスト辞書（`tests/mini_dic/`、約 277 KB）をリポジトリに同梱しています。本番用途には、本リポジトリの GitHub Releases からビルド済み `pyopenjtalk-plus 0.4.1.post10` 辞書（圧縮 23 MB、展開後 約 103 MB）を直接ダウンロードできます：
+
+```sh
+curl -L https://github.com/davidxifeng/openjtalk-zig/releases/download/v0.1.0/openjtalk_dic_utf_8-0.4.1.post10.tar.gz | tar -xz
+```
+
+- **固定ダウンロード URL**：[`openjtalk_dic_utf_8-0.4.1.post10.tar.gz`](https://github.com/davidxifeng/openjtalk-zig/releases/download/v0.1.0/openjtalk_dic_utf_8-0.4.1.post10.tar.gz)（[`.sha256`](https://github.com/davidxifeng/openjtalk-zig/releases/download/v0.1.0/openjtalk_dic_utf_8-0.4.1.post10.tar.gz.sha256)）
+- **SHA-256**：`ea9de93e73ed3e70a724eccca838de57e91c307f4508f12be9db4ecb4a7f7de5`
+- **辞書ライセンス**：元の許容型ライセンスに従って再配布しており、アーカイブ内に `COPYING` および `LICENSE_pyopenjtalk.md` を同梱しています —— NAIST Japanese Dictionary（`naist-jdic`、3-Clause BSD）、UniDic Consortium（`unidic-csj` 追加語彙、3-Clause BSD）、Open JTalk（3-Clause BSD）、`pyopenjtalk-plus`（MIT）。
+
+## 性能比較（Python 版 `pyopenjtalk-plus` との比較）
+
+同一マシン・同一の `pyopenjtalk-plus 0.4.1.post10` 辞書で、代表的な日本語 20 文 × 200 反復（計 4,000 呼び出し、`use_sudachi_kanji_yomi=False`、`predict_nani=True`、出力チェックサム 100% 一致：`34,800` tokens / `229,200` bytes / `119,400` labels）を連続計測した結果です：
+
+| ベンチマーク | Python `pyopenjtalk-plus` | `openjtalk-zig` (`ReleaseFast`) | 高速化倍率 |
+| :--- | ---: | ---: | ---: |
+| `runMecab` / `run_mecab` | `10.15 µs/文` | **`2.86 µs/文`** | **3.55×** |
+| `g2p`（plus フルパイプライン） | `190.87 µs/文` | **`13.32 µs/文`** | **14.3×** |
+| `extractFullcontext` / `extract_fullcontext` | `244.22 µs/文` | **`19.91 µs/文`** | **12.3×** |
 
 ## テスト・差分検証・ベンチマーク
 

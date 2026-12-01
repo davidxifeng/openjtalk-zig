@@ -127,11 +127,29 @@ defer mem_dict.deinit();
 `OpenJTalk` 同时提供基于已计算特征/标签的无状态转换函数：
 `normalizeForMecab`、`makeLabel`、`extractPhonemes`、`extractKana`、`extractKanaTokens`、`formatProsody`。
 
-## 词典准备
+## 词典准备与下载
 
 `openjtalk-zig` 读取标准 OpenJTalk / `pyopenjtalk-plus` 的 MeCab v102 二进制词典目录（需包含 `sys.dic`、`unk.dic`、`char.bin`、`matrix.bin`）。
 
-仓库内已附带极简自包含测试词典（`tests/mini_dic/`，约 277 KB）用于 `zig build test`。生产环境请将 `Dictionary.open` 指向完整的 `pyopenjtalk-plus 0.4.1.post10` 词典目录。
+仓库内已附带极简自包含测试词典（`tests/mini_dic/`，约 277 KB）用于 `zig build test`。生产环境可直接从本项目的 GitHub Release 下载预编译的 `pyopenjtalk-plus 0.4.1.post10` 词典（压缩包 23 MB，解压约 103 MB）：
+
+```sh
+curl -L https://github.com/davidxifeng/openjtalk-zig/releases/download/v0.1.0/openjtalk_dic_utf_8-0.4.1.post10.tar.gz | tar -xz
+```
+
+- **固定下载链接**：[`openjtalk_dic_utf_8-0.4.1.post10.tar.gz`](https://github.com/davidxifeng/openjtalk-zig/releases/download/v0.1.0/openjtalk_dic_utf_8-0.4.1.post10.tar.gz)（[`.sha256`](https://github.com/davidxifeng/openjtalk-zig/releases/download/v0.1.0/openjtalk_dic_utf_8-0.4.1.post10.tar.gz.sha256)）
+- **SHA-256**：`ea9de93e73ed3e70a724eccca838de57e91c307f4508f12be9db4ecb4a7f7de5`
+- **词典许可**：依据原词典宽松许可合规再分发，压缩包内已完整附带 `COPYING` 与 `LICENSE_pyopenjtalk.md` —— NAIST Japanese Dictionary（`naist-jdic`，3-Clause BSD）、UniDic Consortium（`unidic-csj` 词条，3-Clause BSD）、Open JTalk（3-Clause BSD）及 `pyopenjtalk-plus`（MIT）。
+
+## 性能对比（对比 Python 原版 `pyopenjtalk-plus`）
+
+在同一台机器、同一份 `pyopenjtalk-plus 0.4.1.post10` 词典下，对 20 条代表性日语例句连续运行 200 轮（共 4,000 次调用，`use_sudachi_kanji_yomi=False`，`predict_nani=True`，输出校验数 100% 一致：`34,800` tokens / `229,200` bytes / `119,400` labels）：
+
+| 基准项 | Python `pyopenjtalk-plus` | `openjtalk-zig` (`ReleaseFast`) | 加速比 |
+| :--- | ---: | ---: | ---: |
+| `runMecab` / `run_mecab` | `10.15 µs/句` | **`2.86 µs/句`** | **3.55×** |
+| `g2p`（完整 plus 管线） | `190.87 µs/句` | **`13.32 µs/句`** | **14.3×** |
+| `extractFullcontext` / `extract_fullcontext` | `244.22 µs/句` | **`19.91 µs/句`** | **12.3×** |
 
 ## 测试、差分校验与性能基准
 

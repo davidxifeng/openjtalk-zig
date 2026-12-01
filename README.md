@@ -131,7 +131,25 @@ Stateless transforms on precomputed features/labels are also available on `OpenJ
 
 `openjtalk-zig` reads standard OpenJTalk / `pyopenjtalk-plus` MeCab v102 binary dictionary directories containing `sys.dic`, `unk.dic`, `char.bin`, and `matrix.bin`.
 
-A tiny hermetic test dictionary (`tests/mini_dic/`, ~277 KB) is committed in this repository for `zig build test`. For production Japanese text, point `Dictionary.open` at a `pyopenjtalk-plus 0.4.1.post10` dictionary directory.
+A tiny hermetic test dictionary (`tests/mini_dic/`, ~277 KB) is committed in this repository for `zig build test`. For production Japanese text, download the precompiled `pyopenjtalk-plus 0.4.1.post10` dictionary directly from this repository's GitHub Releases (23 MB `.tar.gz`, ~103 MB extracted):
+
+```sh
+curl -L https://github.com/davidxifeng/openjtalk-zig/releases/download/v0.1.0/openjtalk_dic_utf_8-0.4.1.post10.tar.gz | tar -xz
+```
+
+- **Fixed URL**: [`openjtalk_dic_utf_8-0.4.1.post10.tar.gz`](https://github.com/davidxifeng/openjtalk-zig/releases/download/v0.1.0/openjtalk_dic_utf_8-0.4.1.post10.tar.gz) ([`.sha256`](https://github.com/davidxifeng/openjtalk-zig/releases/download/v0.1.0/openjtalk_dic_utf_8-0.4.1.post10.tar.gz.sha256))
+- **SHA-256**: `ea9de93e73ed3e70a724eccca838de57e91c307f4508f12be9db4ecb4a7f7de5`
+- **Dictionary License**: Redistributed under the original permissive licenses bundled in the archive (`COPYING` & `LICENSE_pyopenjtalk.md`): NAIST Japanese Dictionary (`naist-jdic`, 3-Clause BSD), UniDic Consortium (`unidic-csj` additions, 3-Clause BSD), Open JTalk (3-Clause BSD), and `pyopenjtalk-plus` (MIT).
+
+## Performance vs Python `pyopenjtalk-plus`
+
+Measured back-to-back on the same machine and identical `pyopenjtalk-plus 0.4.1.post10` dictionary across 20 representative Japanese sentences × 200 iterations (4,000 calls, `use_sudachi_kanji_yomi=False`, `predict_nani=True`, 100% identical output checksums: `34,800` tokens / `229,200` bytes / `119,400` labels):
+
+| Benchmark | Python `pyopenjtalk-plus` | `openjtalk-zig` (`ReleaseFast`) | Speedup |
+| :--- | ---: | ---: | ---: |
+| `runMecab` / `run_mecab` | `10.15 µs/sent` | **`2.86 µs/sent`** | **3.55×** |
+| `g2p` (full plus pipeline) | `190.87 µs/sent` | **`13.32 µs/sent`** | **14.3×** |
+| `extractFullcontext` / `extract_fullcontext` | `244.22 µs/sent` | **`19.91 µs/sent`** | **12.3×** |
 
 ## Testing, Parity & Benchmarks
 

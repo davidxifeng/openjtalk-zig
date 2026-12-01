@@ -502,7 +502,7 @@
     }
     .bar-row {
       display: grid;
-      grid-template-columns: 74px 1fr 92px;
+      grid-template-columns: 122px 1fr 86px;
       align-items: center;
       gap: 10px;
       margin: 6px 0;
@@ -517,8 +517,10 @@
     .bar-fill {
       height: 100%;
       border-radius: 999px;
+      min-width: 6px;
     }
-    .bar-fill.before { background: var(--muted); opacity: 0.5; }
+    .bar-fill.python { background: #64748b; opacity: 0.72; }
+    .bar-fill.before { background: var(--muted); opacity: 0.45; }
     .bar-fill.after { background: var(--brand); }
     .bar-num {
       text-align: right;
@@ -589,6 +591,7 @@
       </p>
       <div class="hero-actions">
         <a class="btn primary" href="#examples"><span data-lang="zh">快速上手</span><span data-lang="en">Quick Start</span><span data-lang="ja">クイックスタート</span></a>
+        <a class="btn" href="https://github.com/davidxifeng/openjtalk-zig/releases/download/v0.1.0/openjtalk_dic_utf_8-0.4.1.post10.tar.gz"><span data-lang="zh">下载词典 (23 MB)</span><span data-lang="en">Download Dict (23 MB)</span><span data-lang="ja">辞書ダウンロード (23 MB)</span></a>
         <a class="btn" href="https://github.com/davidxifeng/openjtalk-zig" target="_blank" rel="noopener">GitHub Repo</a>
         <a class="btn" href="https://github.com/davidxifeng/openjtalk-zig/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">ARCHITECTURE.md</a>
         <a class="btn" href="https://github.com/davidxifeng/openjtalk-zig/blob/main/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a>
@@ -596,12 +599,12 @@
 
       <div class="stats-grid">
         <div class="stat-card">
-          <div class="stat-val"><span>12.71</span> µs</div>
-          <div class="stat-lbl"><span data-lang="zh">完整 plus G2P 平均耗时 / 句</span><span data-lang="en">Full plus G2P latency / sentence</span><span data-lang="ja">plus フル G2P 平均レイテンシ / 文</span></div>
+          <div class="stat-val"><span>14.3×</span></div>
+          <div class="stat-lbl"><span data-lang="zh">G2P 较 Python 原版加速（13.32 µs / 句）</span><span data-lang="en">Faster G2P vs Python (13.32 µs / sent)</span><span data-lang="ja">Python 版比の G2P 高速化（13.32 µs / 文）</span></div>
         </div>
         <div class="stat-card">
-          <div class="stat-val"><span>2.69</span> µs</div>
-          <div class="stat-lbl"><span data-lang="zh">MeCab v102 分词 / 句</span><span data-lang="en">MeCab v102 Viterbi / sentence</span><span data-lang="ja">MeCab v102 形態素解析 / 文</span></div>
+          <div class="stat-val"><span>2.86</span> µs</div>
+          <div class="stat-lbl"><span data-lang="zh">MeCab v102 分词 / 句（3.55× vs Python）</span><span data-lang="en">MeCab v102 Viterbi / sent (3.55× vs Python)</span><span data-lang="ja">MeCab v102 形態素解析（Python 比 3.55×）</span></div>
         </div>
         <div class="stat-card">
           <div class="stat-val"><span>100%</span></div>
@@ -686,6 +689,7 @@
 
       <div class="tabs-bar" role="tablist" aria-label="Code examples">
         <button type="button" class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-install" id="tab-install">build.zig.zon</button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-download" id="tab-download"><span data-lang="zh">词典下载</span><span data-lang="en">Dictionary</span><span data-lang="ja">辞書取得</span></button>
         <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-g2p" id="tab-g2p">G2P &amp; Prosody</button>
         <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-dict" id="tab-dict">UserDic &amp; Memory</button>
         <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-hook" id="tab-hook">KanjiDisambiguator</button>
@@ -705,6 +709,20 @@
 // build.zig
 const ojt_dep = b.dependency("openjtalk", .{ .target = target, .optimize = optimize });
 exe.root_module.addImport("openjtalk", ojt_dep.module("openjtalk"));</code></pre>
+        </div>
+      </div>
+
+      <div id="panel-download" class="tab-panel" role="tabpanel" aria-labelledby="tab-download" hidden>
+        <div class="code-wrap">
+          <button type="button" class="copy-btn" data-copy>Copy</button>
+<pre><code># Download &amp; extract precompiled pyopenjtalk-plus 0.4.1.post10 dictionary (23 MB .tar.gz, ~103 MB extracted)
+curl -L https://github.com/davidxifeng/openjtalk-zig/releases/download/v0.1.0/openjtalk_dic_utf_8-0.4.1.post10.tar.gz | tar -xz
+
+# Optional SHA-256 verification:
+# ea9de93e73ed3e70a724eccca838de57e91c307f4508f12be9db4ecb4a7f7de5  openjtalk_dic_utf_8-0.4.1.post10.tar.gz
+
+# Dictionary license (bundled in archive: COPYING + LICENSE_pyopenjtalk.md):
+# NAIST-jdic / UniDic / Open JTalk (3-Clause BSD) + pyopenjtalk-plus (MIT)</code></pre>
         </div>
       </div>
 
@@ -975,62 +993,77 @@ defer feats.deinit();</code></pre>
 
     <!-- Performance -->
     <section id="performance" class="doc-section">
-      <h2 class="sec-title"><span data-lang="zh">性能与差分校验</span><span data-lang="en">Performance &amp; Differential Parity</span><span data-lang="ja">性能ベンチマークと差分検証</span></h2>
+      <h2 class="sec-title"><span data-lang="zh">性能对比与差分校验</span><span data-lang="en">Performance &amp; Differential Parity</span><span data-lang="ja">性能ベンチマークと差分検証</span></h2>
       <p class="sec-sub">
-        <span data-lang="zh">在完整 <code>pyopenjtalk-plus 0.4.1.post10</code> 词典下，使用 <code>-Doptimize=ReleaseFast</code> 对 20 条涵盖数词、外来语、颜文字、异体字、踊り字与语境消歧的日语例句连续运行 200 轮（4,000 次调用）实测。</span>
-        <span data-lang="en">Measured in <code>-Doptimize=ReleaseFast</code> against the full <code>pyopenjtalk-plus 0.4.1.post10</code> dictionary over 20 representative Japanese sentences × 200 iterations (4,000 calls).</span>
-        <span data-lang="ja">完全版 <code>pyopenjtalk-plus 0.4.1.post10</code> 辞書・<code>-Doptimize=ReleaseFast</code> にて、代表的な日本語 20 文 × 200 反復（計 4,000 呼び出し）を実測した結果です。</span>
+        <span data-lang="zh">同一台机器、同一份 <code>pyopenjtalk-plus 0.4.1.post10</code> 词典下，对 20 条涵盖数词、外来语、颜文字、异体字、踊り字与语境消歧的日语例句连续运行 200 轮（4,000 次调用）背靠背实测；两边输出的 Token / 字节 / 标签总数 100% 一致（<code>34,800</code> tokens / <code>229,200</code> bytes / <code>119,400</code> labels）。</span>
+        <span data-lang="en">Back-to-back benchmark on the same machine and identical <code>pyopenjtalk-plus 0.4.1.post10</code> dictionary across 20 representative Japanese sentences × 200 iterations (4,000 calls), with 100% identical output checksums (<code>34,800</code> tokens / <code>229,200</code> bytes / <code>119,400</code> labels).</span>
+        <span data-lang="ja">同一マシン・同一の <code>pyopenjtalk-plus 0.4.1.post10</code> 辞書上で、代表的な日本語 20 文 × 200 反復（計 4,000 呼び出し）を連続実測。出力チェックサムは両者 100% 一致（<code>34,800</code> tokens / <code>229,200</code> bytes / <code>119,400</code> labels）しています。</span>
       </p>
 
       <div class="bench-list">
         <div class="bench-item">
           <div class="bench-head">
-            <span class="bench-title"><code>runMecab</code> (MeCab v102 Viterbi)</span>
-            <span class="bench-gain">1.60× faster (-37%)</span>
+            <span class="bench-title"><code>runMecab</code> / <code>run_mecab</code> (MeCab v102 Viterbi)</span>
+            <span class="bench-gain">3.55× vs Python · 1.50× vs Initial Zig</span>
           </div>
           <div class="bar-row">
-            <span>Before</span>
-            <div class="bar-track"><div class="bar-fill before" style="width: 100%"></div></div>
+            <span>Python (Cython)</span>
+            <div class="bar-track"><div class="bar-fill python" style="width: 100%"></div></div>
+            <span class="bar-num">10.15 µs</span>
+          </div>
+          <div class="bar-row">
+            <span>Zig (initial)</span>
+            <div class="bar-track"><div class="bar-fill before" style="width: 42.4%"></div></div>
             <span class="bar-num">4.30 µs</span>
           </div>
           <div class="bar-row">
-            <span>After</span>
-            <div class="bar-track"><div class="bar-fill after" style="width: 62.6%"></div></div>
-            <span class="bar-num">2.69 µs</span>
+            <span>Zig (latest)</span>
+            <div class="bar-track"><div class="bar-fill after" style="width: 28.2%"></div></div>
+            <span class="bar-num">2.86 µs</span>
           </div>
         </div>
 
         <div class="bench-item">
           <div class="bench-head">
             <span class="bench-title"><code>g2p</code> (Full <code>pyopenjtalk-plus</code> Pipeline)</span>
-            <span class="bench-gain">2.06× faster (-51%)</span>
+            <span class="bench-gain">14.3× vs Python · 1.96× vs Initial Zig</span>
           </div>
           <div class="bar-row">
-            <span>Before</span>
-            <div class="bar-track"><div class="bar-fill before" style="width: 100%"></div></div>
+            <span>Python (plus)</span>
+            <div class="bar-track"><div class="bar-fill python" style="width: 100%"></div></div>
+            <span class="bar-num">190.87 µs</span>
+          </div>
+          <div class="bar-row">
+            <span>Zig (initial)</span>
+            <div class="bar-track"><div class="bar-fill before" style="width: 13.7%"></div></div>
             <span class="bar-num">26.17 µs</span>
           </div>
           <div class="bar-row">
-            <span>After</span>
-            <div class="bar-track"><div class="bar-fill after" style="width: 48.6%"></div></div>
-            <span class="bar-num">12.71 µs</span>
+            <span>Zig (latest)</span>
+            <div class="bar-track"><div class="bar-fill after" style="width: 7.0%"></div></div>
+            <span class="bar-num">13.32 µs</span>
           </div>
         </div>
 
         <div class="bench-item">
           <div class="bench-head">
-            <span class="bench-title"><code>extractFullcontext</code> (HTS Full-Context Labels)</span>
-            <span class="bench-gain">1.74× faster (-42%)</span>
+            <span class="bench-title"><code>extractFullcontext</code> / <code>extract_fullcontext</code> (HTS Labels)</span>
+            <span class="bench-gain">12.3× vs Python · 1.67× vs Initial Zig</span>
           </div>
           <div class="bar-row">
-            <span>Before</span>
-            <div class="bar-track"><div class="bar-fill before" style="width: 100%"></div></div>
+            <span>Python (plus)</span>
+            <div class="bar-track"><div class="bar-fill python" style="width: 100%"></div></div>
+            <span class="bar-num">244.22 µs</span>
+          </div>
+          <div class="bar-row">
+            <span>Zig (initial)</span>
+            <div class="bar-track"><div class="bar-fill before" style="width: 13.6%"></div></div>
             <span class="bar-num">33.28 µs</span>
           </div>
           <div class="bar-row">
-            <span>After</span>
-            <div class="bar-track"><div class="bar-fill after" style="width: 57.6%"></div></div>
-            <span class="bar-num">19.17 µs</span>
+            <span>Zig (latest)</span>
+            <div class="bar-track"><div class="bar-fill after" style="width: 8.2%"></div></div>
+            <span class="bar-num">19.91 µs</span>
           </div>
         </div>
       </div>
@@ -1054,13 +1087,14 @@ python3 tools/diff_oracle.py --dict /path/to/openjtalk_dic             # 109/109
   <footer class="container">
     <div class="links">
       <a href="https://github.com/davidxifeng/openjtalk-zig" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/davidxifeng/openjtalk-zig/releases/tag/v0.1.0" target="_blank" rel="noopener">Releases (Dict)</a>
       <a href="https://github.com/davidxifeng/openjtalk-zig/blob/main/README.md" target="_blank" rel="noopener">README (EN)</a>
       <a href="https://github.com/davidxifeng/openjtalk-zig/blob/main/README.zh.md" target="_blank" rel="noopener">README (中文)</a>
       <a href="https://github.com/davidxifeng/openjtalk-zig/blob/main/README.ja.md" target="_blank" rel="noopener">README (日本語)</a>
       <a href="https://github.com/davidxifeng/openjtalk-zig/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
       <a href="https://github.com/davidxifeng/openjtalk-zig/blob/main/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a>
     </div>
-    <div>MIT License · Ported from Open JTalk (3-Clause BSD) &amp; pyopenjtalk-plus (MIT)</div>
+    <div>MIT License · Ported from Open JTalk (3-Clause BSD) &amp; pyopenjtalk-plus (MIT) · Dict: NAIST-jdic / UniDic / Open JTalk (3-Clause BSD)</div>
   </footer>
 
   <script>
